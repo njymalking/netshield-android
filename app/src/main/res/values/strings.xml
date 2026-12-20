@@ -4,8 +4,12 @@
 
     <!-- Navigation -->
     <string name="nav_dashboard">الحماية</string>
+    <string name="nav_defense">الدفاع</string>
     <string name="nav_scanner">الفاحص</string>
+    <string name="nav_findings">الثغرات</string>
+    <string name="nav_tools">الأدوات</string>
     <string name="nav_crypto">المختبر</string>
+    <string name="nav_scope">النطاق</string>
     <string name="nav_history">السجل</string>
 
     <!-- Dashboard -->

@@ -5,9 +5,14 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 
-@Database(entities = [ScanRecord::class], version = 1, exportSchema = false)
+@Database(
+    entities = [ScanRecord::class, FindingEntity::class],
+    version = 2,
+    exportSchema = false
+)
 abstract class NetShieldDatabase : RoomDatabase() {
     abstract fun scanRecordDao(): ScanRecordDao
+    abstract fun findingDao(): FindingDao
 
     companion object {
         @Volatile
@@ -19,7 +24,10 @@ abstract class NetShieldDatabase : RoomDatabase() {
                     context.applicationContext,
                     NetShieldDatabase::class.java,
                     "netshield_local.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

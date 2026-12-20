@@ -6,6 +6,8 @@ import androidx.room.PrimaryKey
 enum class ScanType(val labelAr: String) {
     REACHABILITY("فحص الاتصال"),
     PORT_SCAN("فحص المنافذ"),
+    HTTP_HEADERS("ترويسات HTTP"),
+    BANNER("بانر الخدمات"),
     SSL_TLS("شهادة SSL/TLS"),
     DNS_LOOKUP("تحليل DNS")
 }

@@ -25,10 +25,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -327,6 +329,8 @@ private fun HistoryRecordCard(
     val icon = when (typeEnum) {
         ScanType.REACHABILITY -> Icons.Rounded.Radar
         ScanType.PORT_SCAN -> Icons.Rounded.Lan
+        ScanType.HTTP_HEADERS -> Icons.Rounded.Http
+        ScanType.BANNER -> Icons.Rounded.Terminal
         ScanType.SSL_TLS -> Icons.Rounded.Lock
         ScanType.DNS_LOOKUP -> Icons.Rounded.Dns
     }

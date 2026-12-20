@@ -19,15 +19,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GppGood
+import androidx.compose.material.icons.rounded.Http
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Router
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AssistChip
@@ -61,6 +65,8 @@ import com.example.data.network.DnsLookupResult
 import com.example.data.network.PortScanResult
 import com.example.data.network.ReachabilityResult
 import com.example.data.network.SslInspectionResult
+import com.example.data.recon.BannerGrabResult
+import com.example.data.recon.HttpAuditResult
 import com.example.ui.components.MonoValueText
 import com.example.ui.components.RiskBadge
 import com.example.ui.components.SeverityPill
@@ -75,6 +81,7 @@ import com.example.ui.theme.CyberEmerald
 fun ScannerScreen(
     state: ScannerUiState,
     gatewayIp: String,
+    scopeEnforced: Boolean,
     onSelectTool: (ScannerTool) -> Unit,
     onHostChange: (String) -> Unit,
     onUseGateway: () -> Unit,
@@ -113,7 +120,11 @@ fun ScannerScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = stringResource(R.string.scanner_ethics_notice),
+                            text = if (scopeEnforced) {
+                                "حارس النطاق (Scope Guard) مفعّل — لا يُسمح بفحص غير الأهداف المصرح بها."
+                            } else {
+                                stringResource(R.string.scanner_ethics_notice)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
@@ -122,7 +133,6 @@ fun ScannerScreen(
             }
         }
 
-        // Tool selector chips
         item {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -134,7 +144,9 @@ fun ScannerScreen(
                     val icon = when (tool) {
                         ScannerTool.REACHABILITY -> Icons.Rounded.Radar
                         ScannerTool.PORTS -> Icons.Rounded.Lan
+                        ScannerTool.HTTP_HEADERS -> Icons.Rounded.Http
                         ScannerTool.SSL -> Icons.Rounded.Lock
+                        ScannerTool.BANNER -> Icons.Rounded.Terminal
                         ScannerTool.DNS -> Icons.Rounded.Dns
                     }
                     FilterChip(
@@ -142,11 +154,7 @@ fun ScannerScreen(
                         onClick = { onSelectTool(tool) },
                         label = { Text(tool.labelAr) },
                         leadingIcon = {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
                         modifier = Modifier.testTag("scanner_tab_${tool.name.lowercase()}")
                     )
@@ -154,7 +162,6 @@ fun ScannerScreen(
             }
         }
 
-        // Input Card
         item {
             Card(
                 shape = RoundedCornerShape(20.dp),
@@ -177,26 +184,23 @@ fun ScannerScreen(
                                 keyboardType = KeyboardType.Uri,
                                 imeAction = ImeAction.Search
                             ),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    keyboard?.hide()
-                                    onStartScan()
-                                }
-                            ),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                keyboard?.hide()
+                                onStartScan()
+                            }),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("scanner_host_input")
                         )
                     }
 
-                    // Quick target chips
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
                     ) {
-                        listOf("cloudflare.com", "google.com", "1.1.1.1").forEach { preset ->
+                        listOf("cloudflare.com", "example.com", "1.1.1.1").forEach { preset ->
                             AssistChip(
                                 onClick = { onHostChange(preset) },
                                 label = { MonoValueText(text = preset) }
@@ -206,11 +210,7 @@ fun ScannerScreen(
                             AssistChip(
                                 onClick = onUseGateway,
                                 leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Router,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
+                                    Icon(Icons.Rounded.Router, contentDescription = null, modifier = Modifier.size(16.dp))
                                 },
                                 label = { Text(stringResource(R.string.scanner_use_gateway)) },
                                 modifier = Modifier.testTag("use_gateway_chip")
@@ -229,18 +229,11 @@ fun ScannerScreen(
                             .height(50.dp)
                             .testTag("scanner_start_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.isScanning) {
-                                stringResource(R.string.scanner_scanning)
-                            } else {
-                                "تشغيل ${state.selectedTool.labelAr}"
-                            },
+                            text = if (state.isScanning) stringResource(R.string.scanner_scanning)
+                            else "تشغيل ${state.selectedTool.labelAr}",
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -248,18 +241,32 @@ fun ScannerScreen(
                     if (state.isScanning) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (state.selectedTool == ScannerTool.PORTS && state.scanProgress > 0f) {
-                                LinearProgressIndicator(
-                                    progress = { state.scanProgress },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                LinearProgressIndicator(progress = { state.scanProgress }, modifier = Modifier.fillMaxWidth())
                             } else {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
                             if (state.progressLabel.isNotBlank()) {
+                                Text(state.progressLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+
+                    if (state.findingsSavedCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.padding(10.dp)
+                            ) {
+                                Icon(Icons.Rounded.BugReport, contentDescription = null, tint = CyberEmerald, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = state.progressLabel,
+                                    text = "تم تسجيل ${state.findingsSavedCount} ملاحظة/ثغرة في تبويب الثغرات مع بصمة SHA-256.",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = CyberEmerald
                                 )
                             }
                         }
@@ -276,16 +283,8 @@ fun ScannerScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.padding(12.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ErrorOutline,
-                                    contentDescription = null,
-                                    tint = CyberCrimson
-                                )
-                                Text(
-                                    text = error,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
+                                Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = CyberCrimson)
+                                Text(error, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
                             }
                         }
                     }
@@ -293,17 +292,134 @@ fun ScannerScreen(
             }
         }
 
-        // Active Tool Results
         item {
             when (state.selectedTool) {
                 ScannerTool.REACHABILITY -> state.reachabilityResult?.let { ReachabilityResultCard(it) }
                 ScannerTool.PORTS -> state.portScanResult?.let { PortScanResultCard(it) }
+                ScannerTool.HTTP_HEADERS -> state.httpAuditResult?.let { HttpAuditResultCard(it) }
                 ScannerTool.SSL -> state.sslResult?.let { SslResultCard(it) }
+                ScannerTool.BANNER -> state.bannerResult?.let { BannerResultCard(it) }
                 ScannerTool.DNS -> state.dnsResult?.let { DnsResultCard(it) }
             }
         }
 
         item { Spacer(modifier = Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun HttpAuditResultCard(result: HttpAuditResult) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("تقييم ترويسات أمان HTTP", style = MaterialTheme.typography.titleMedium)
+                    MonoValueText(text = "${result.host} • HTTP ${result.statusCode}", color = CyberCyan)
+                }
+                RiskBadge(risk = result.riskLevel)
+            }
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            result.serverBanner?.let {
+                ResultKeyValueRow("ترويسة Server", it, mono = true)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            result.headers.forEach { h ->
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = if (h.present) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = if (h.present) CyberEmerald else CyberAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                MonoValueText(text = h.name, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            SeverityPill(
+                                text = if (h.present) "موجودة" else "مفقودة",
+                                severity = if (h.present) CheckSeverity.PASS else CheckSeverity.WARN
+                            )
+                        }
+                        if (!h.present) {
+                            Text(h.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        } else if (!h.value.isNullOrBlank()) {
+                            MonoValueText(text = h.value, color = CyberEmerald, maxLines = 2)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BannerResultCard(result: BannerGrabResult) {
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("التقاط بانر الخدمات", style = MaterialTheme.typography.titleMedium)
+                    MonoValueText(text = result.host, color = CyberCyan)
+                }
+                RiskBadge(risk = result.riskLevel)
+            }
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (result.items.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                result.items.forEach { item ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                MonoValueText(text = "${item.port}/TCP • ${item.service}", color = CyberCyan)
+                                if (item.revealsVersion) {
+                                    SeverityPill(text = "يكشف الإصدار", severity = CheckSeverity.WARN)
+                                }
+                            }
+                            MonoValueText(text = item.banner, color = MaterialTheme.colorScheme.onSurface, maxLines = 3)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -315,47 +431,20 @@ private fun ReachabilityResultCard(result: ReachabilityResult) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "نتيجة فحص الاتصال",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Text("نتيجة فحص الاتصال", style = MaterialTheme.typography.titleMedium)
                     MonoValueText(text = result.host, color = CyberCyan)
                 }
                 RiskBadge(risk = result.riskLevel)
             }
-            Text(
-                text = result.summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ResultKeyValueRow("زمن تحليل DNS", "${result.dnsLatencyMs} ms", mono = true)
-            ResultKeyValueRow(
-                "زمن الاتصال TCP",
-                if (result.tcpLatencyMs >= 0) "${result.tcpLatencyMs} ms" else "لم يستجب",
-                mono = result.tcpLatencyMs >= 0
-            )
-            ResultKeyValueRow(
-                "المنفذ المستجيب",
-                result.reachedPort?.let { "$it/TCP" } ?: "—",
-                mono = true
-            )
-            ResultKeyValueRow(
-                "عناوين IP",
-                result.resolvedIps.joinToString(", "),
-                mono = true
-            )
+            ResultKeyValueRow("زمن الاتصال TCP", if (result.tcpLatencyMs >= 0) "${result.tcpLatencyMs} ms" else "لم يستجب", mono = result.tcpLatencyMs >= 0)
+            ResultKeyValueRow("المنفذ المستجيب", result.reachedPort?.let { "$it/TCP" } ?: "—", mono = true)
+            ResultKeyValueRow("عناوين IP", result.resolvedIps.joinToString(", "), mono = true)
         }
     }
 }
@@ -371,80 +460,39 @@ private fun PortScanResultCard(result: PortScanResult) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "تقرير فحص المنافذ",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Text("تقرير فحص المنافذ", style = MaterialTheme.typography.titleMedium)
                     MonoValueText(text = "${result.host} (${result.resolvedIp})", color = CyberCyan)
                 }
                 RiskBadge(risk = result.riskLevel)
             }
-            Text(
-                text = result.summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SeverityPill(text = "مفتوح: ${openItems.size}", severity = if (openItems.isNotEmpty()) CheckSeverity.WARN else CheckSeverity.PASS)
                 SeverityPill(text = "مغلق: $closedCount", severity = CheckSeverity.INFO)
                 SeverityPill(text = "${result.durationMs} ms", severity = CheckSeverity.INFO)
             }
-
             if (openItems.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 openItems.forEach { item ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                    Surface(color = MaterialTheme.colorScheme.surfaceContainerHigh, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
-                                        imageVector = if (item.spec.isSensitive) {
-                                            Icons.Rounded.WarningAmber
-                                        } else {
-                                            Icons.Rounded.Info
-                                        },
+                                        imageVector = if (item.spec.isSensitive) Icons.Rounded.WarningAmber else Icons.Rounded.Info,
                                         contentDescription = null,
                                         tint = if (item.spec.isSensitive) CyberAmber else CyberEmerald,
                                         modifier = Modifier.size(18.dp)
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    MonoValueText(
-                                        text = "${item.spec.port}/TCP • ${item.spec.service}",
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
+                                    MonoValueText(text = "${item.spec.port}/TCP • ${item.spec.service}", color = MaterialTheme.colorScheme.onSurface)
                                 }
-                                MonoValueText(
-                                    text = "${item.latencyMs} ms",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                MonoValueText(text = "${item.latencyMs} ms", color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
-                            Text(
-                                text = item.spec.note,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Text(item.spec.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -461,42 +509,19 @@ private fun SslResultCard(result: SslInspectionResult) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.VerifiedUser,
-                        contentDescription = null,
-                        tint = if (result.isValid) CyberEmerald else CyberCrimson,
-                        modifier = Modifier.size(22.dp)
-                    )
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = if (result.isValid) CyberEmerald else CyberCrimson, modifier = Modifier.size(22.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Column {
-                        Text(
-                            text = "شهادة SSL/TLS",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Text("شهادة SSL/TLS", style = MaterialTheme.typography.titleMedium)
                         MonoValueText(text = result.host, color = CyberCyan)
                     }
                 }
                 RiskBadge(risk = result.riskLevel)
             }
-            Text(
-                text = result.summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             ResultKeyValueRow("البروتوكول", result.protocol, mono = true)
             ResultKeyValueRow("خوارزمية التشفير", result.cipherSuite, mono = true)
@@ -518,95 +543,36 @@ private fun DnsResultCard(result: DnsLookupResult) {
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "تحليل سجلات DNS",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                    Text("تحليل سجلات DNS", style = MaterialTheme.typography.titleMedium)
                     MonoValueText(text = result.host, color = CyberCyan)
                 }
                 RiskBadge(risk = result.riskLevel)
             }
-            Text(
-                text = result.summary,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Text(result.summary, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            Text(
-                text = "سجلات IPv4 (A)",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (result.ipv4Addresses.isEmpty()) {
-                Text("لا توجد سجلات IPv4", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                result.ipv4Addresses.forEach { ip ->
-                    MonoValueText(text = ip, color = CyberEmerald)
-                }
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "سجلات IPv6 (AAAA)",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (result.ipv6Addresses.isEmpty()) {
-                Text("لا توجد سجلات IPv6", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                result.ipv6Addresses.forEach { ip ->
-                    MonoValueText(text = ip, color = CyberCyan)
-                }
-            }
+            Text("سجلات IPv4 (A)", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+            if (result.ipv4Addresses.isEmpty()) Text("لا توجد سجلات IPv4", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else result.ipv4Addresses.forEach { MonoValueText(text = it, color = CyberEmerald) }
+            Text("سجلات IPv6 (AAAA)", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+            if (result.ipv6Addresses.isEmpty()) Text("لا توجد سجلات IPv6", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            else result.ipv6Addresses.forEach { MonoValueText(text = it, color = CyberCyan) }
             if (result.systemDnsLabels.isNotEmpty()) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    text = "خوادم DNS المستخدمة على الجهاز",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                result.systemDnsLabels.forEach { label ->
-                    MonoValueText(text = label, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
-                }
+                Text("خوادم DNS المستخدمة على الجهاز", style = MaterialTheme.typography.labelLarge)
+                result.systemDnsLabels.forEach { MonoValueText(text = it, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2) }
             }
         }
     }
 }
 
 @Composable
-private fun ResultKeyValueRow(
-    label: String,
-    value: String,
-    mono: Boolean
-) {
+private fun ResultKeyValueRow(label: String, value: String, mono: Boolean) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (mono) {
-            MonoValueText(
-                text = value,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2
-            )
-        } else {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (mono) MonoValueText(text = value, color = MaterialTheme.colorScheme.onSurface, maxLines = 2)
+        else Text(value, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
     }
 }

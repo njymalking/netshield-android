@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -13,13 +14,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Lan
-import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Shield
-import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Lan
-import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -48,10 +52,11 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import com.example.ui.screens.CryptoLabScreen
 import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.DefenseScreen
+import com.example.ui.screens.FindingsScreen
 import com.example.ui.screens.ScannerScreen
+import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.state.NetShieldViewModel
 import com.example.ui.theme.NetShieldTheme
 import com.example.ui.theme.ObsidianBg
@@ -63,9 +68,10 @@ private enum class NetShieldDestination(
     val unselectedIcon: ImageVector
 ) {
     DASHBOARD("dashboard", R.string.nav_dashboard, Icons.Rounded.Shield, Icons.Outlined.Shield),
+    DEFENSE("defense", R.string.nav_defense, Icons.Rounded.Policy, Icons.Outlined.Policy),
     SCANNER("scanner", R.string.nav_scanner, Icons.Rounded.Lan, Icons.Outlined.Lan),
-    CRYPTO("crypto", R.string.nav_crypto, Icons.Rounded.Science, Icons.Outlined.Science),
-    HISTORY("history", R.string.nav_history, Icons.Rounded.History, Icons.Outlined.History)
+    FINDINGS("findings", R.string.nav_findings, Icons.Rounded.BugReport, Icons.Outlined.BugReport),
+    TOOLS("tools", R.string.nav_tools, Icons.Rounded.Build, Icons.Outlined.Build)
 }
 
 class MainActivity : ComponentActivity() {
@@ -92,8 +98,15 @@ fun NetShieldApp(
     val currentDestination = navBackStackEntry?.destination
 
     val snapshot by viewModel.snapshot.collectAsStateWithLifecycle()
+    val integrityReport by viewModel.integrityReport.collectAsStateWithLifecycle()
+    val auditedApps by viewModel.auditedApps.collectAsStateWithLifecycle()
+    val isAuditingApps by viewModel.isAuditingApps.collectAsStateWithLifecycle()
+    val firewallState by viewModel.firewallState.collectAsStateWithLifecycle()
     val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
+    val scopeState by viewModel.scopeState.collectAsStateWithLifecycle()
+    val intelState by viewModel.intelState.collectAsStateWithLifecycle()
     val cryptoState by viewModel.cryptoState.collectAsStateWithLifecycle()
+    val findings by viewModel.findings.collectAsStateWithLifecycle()
     val history by viewModel.scanHistory.collectAsStateWithLifecycle()
 
     val navigateTo: (NetShieldDestination) -> Unit = { dest ->
@@ -129,7 +142,13 @@ fun NetShieldApp(
                                         contentDescription = stringResource(dest.labelRes)
                                     )
                                 },
-                                label = { Text(stringResource(dest.labelRes)) },
+                                label = {
+                                    Text(
+                                        text = stringResource(dest.labelRes),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
                                 modifier = Modifier.testTag("nav_${dest.route}")
                             )
                         }
@@ -145,9 +164,7 @@ fun NetShieldApp(
             ) {
                 Row(modifier = Modifier.fillMaxSize()) {
                     if (useRail) {
-                        NavigationRail(
-                            containerColor = MaterialTheme.colorScheme.surface
-                        ) {
+                        NavigationRail(containerColor = MaterialTheme.colorScheme.surface) {
                             NetShieldDestination.entries.forEach { dest ->
                                 val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
                                 NavigationRailItem(
@@ -174,10 +191,7 @@ fun NetShieldApp(
                             .fillMaxSize()
                     ) {
                         composable(NetShieldDestination.DASHBOARD.route) {
-                            androidx.compose.foundation.layout.Box(
-                                contentAlignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
                                 DashboardScreen(
                                     snapshot = snapshot,
                                     onRefresh = viewModel::refreshSnapshot,
@@ -188,14 +202,32 @@ fun NetShieldApp(
                                 )
                             }
                         }
+                        composable(NetShieldDestination.DEFENSE.route) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                                DefenseScreen(
+                                    integrityReport = integrityReport,
+                                    auditedApps = auditedApps,
+                                    isAuditingApps = isAuditingApps,
+                                    firewallState = firewallState,
+                                    onRunIntegrityScan = viewModel::runIntegrityScan,
+                                    onRunAppAudit = viewModel::runAppAudit,
+                                    onAddBlockedDomain = viewModel::addBlockedDomain,
+                                    onRemoveBlockedDomain = viewModel::removeBlockedDomain,
+                                    onAddBlockedIp = viewModel::addBlockedIp,
+                                    onRemoveBlockedIp = viewModel::removeBlockedIp,
+                                    onClearPacketLogs = viewModel::clearPacketLogs,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 720.dp)
+                                )
+                            }
+                        }
                         composable(NetShieldDestination.SCANNER.route) {
-                            androidx.compose.foundation.layout.Box(
-                                contentAlignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
                                 ScannerScreen(
                                     state = scannerState,
                                     gatewayIp = snapshot.gatewayIp,
+                                    scopeEnforced = scopeState.enforced,
                                     onSelectTool = viewModel::selectScannerTool,
                                     onHostChange = viewModel::updateHostInput,
                                     onUseGateway = viewModel::useGatewayHost,
@@ -206,13 +238,35 @@ fun NetShieldApp(
                                 )
                             }
                         }
-                        composable(NetShieldDestination.CRYPTO.route) {
-                            androidx.compose.foundation.layout.Box(
-                                contentAlignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                CryptoLabScreen(
-                                    state = cryptoState,
+                        composable(NetShieldDestination.FINDINGS.route) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                                FindingsScreen(
+                                    findings = findings,
+                                    intelState = intelState,
+                                    onUpdateStatus = viewModel::updateFindingStatus,
+                                    onDeleteFinding = viewModel::deleteFinding,
+                                    onBuildHtmlReport = viewModel::buildHtmlReport,
+                                    onBuildSarifReport = viewModel::buildSarifReport,
+                                    onCveInputChange = viewModel::updateCveInput,
+                                    onLookupCve = viewModel::lookupCve,
+                                    onSaveIntelFinding = viewModel::saveIntelFinding,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 720.dp)
+                                )
+                            }
+                        }
+                        composable(NetShieldDestination.TOOLS.route) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                                ToolsHubScreen(
+                                    scopeState = scopeState,
+                                    cryptoState = cryptoState,
+                                    gatewayIp = snapshot.gatewayIp,
+                                    records = history,
+                                    onScopeInputChange = viewModel::updateScopeInput,
+                                    onToggleEnforced = viewModel::setScopeEnforced,
+                                    onAddTarget = viewModel::addScopeTarget,
+                                    onRemoveTarget = viewModel::removeScopeTarget,
                                     onPasswordChange = viewModel::updatePasswordInput,
                                     onOptionsChange = viewModel::updatePasswordOptions,
                                     onGeneratePassword = viewModel::generateStrongPassword,
@@ -220,21 +274,8 @@ fun NetShieldApp(
                                     onSelectHashAlgo = viewModel::selectHashAlgorithm,
                                     onExpectedHashChange = viewModel::updateExpectedHash,
                                     onToggleGuide = viewModel::toggleGuideCompleted,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .widthIn(max = 720.dp)
-                                )
-                            }
-                        }
-                        composable(NetShieldDestination.HISTORY.route) {
-                            androidx.compose.foundation.layout.Box(
-                                contentAlignment = Alignment.TopCenter,
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                HistoryScreen(
-                                    records = history,
                                     onDeleteRecord = viewModel::deleteScanRecord,
-                                    onClearAll = viewModel::clearAllHistory,
+                                    onClearAllRecords = viewModel::clearAllHistory,
                                     onStartNewScan = { navigateTo(NetShieldDestination.SCANNER) },
                                     modifier = Modifier
                                         .fillMaxSize()
