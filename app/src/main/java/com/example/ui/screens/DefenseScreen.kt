@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -80,6 +81,7 @@ import com.example.data.defense.AppRiskLevel
 import com.example.data.defense.AuditedApp
 import com.example.data.defense.DeviceIntegrityReport
 import com.example.data.defense.IntegrityIndicator
+import com.example.data.defense.WifiAuditReport
 import com.example.data.network.CheckSeverity
 import com.example.ui.components.MonoValueText
 import com.example.ui.components.SeverityPill
@@ -96,6 +98,7 @@ import java.util.Locale
 
 private enum class DefenseTab(val labelAr: String) {
     INTRUSION("كشف الاختراقات"),
+    WIFI("أمان Wi-Fi"),
     APPS("فحص التطبيقات"),
     FIREWALL("الجدار والحزم")
 }
@@ -106,9 +109,14 @@ fun DefenseScreen(
     integrityReport: DeviceIntegrityReport,
     auditedApps: List<AuditedApp>,
     isAuditingApps: Boolean,
+    wifiReport: WifiAuditReport?,
+    isScanningWifi: Boolean,
+    wifiFindingsSaved: Int,
     firewallState: FirewallUiState,
     onRunIntegrityScan: () -> Unit,
     onRunAppAudit: () -> Unit,
+    onRunWifiAudit: () -> Unit,
+    onSaveWifiFindings: () -> Unit,
     onAddBlockedDomain: (String) -> Boolean,
     onRemoveBlockedDomain: (String) -> Unit,
     onAddBlockedIp: (String) -> Boolean,
@@ -154,6 +162,7 @@ fun DefenseScreen(
             DefenseTab.entries.forEach { tab ->
                 val icon = when (tab) {
                     DefenseTab.INTRUSION -> Icons.Rounded.MonitorHeart
+                    DefenseTab.WIFI -> Icons.Rounded.Wifi
                     DefenseTab.APPS -> Icons.Rounded.Apps
                     DefenseTab.FIREWALL -> Icons.Rounded.Policy
                 }
@@ -176,6 +185,16 @@ fun DefenseScreen(
                 IntrusionDetectorSection(
                     report = integrityReport,
                     onRescan = onRunIntegrityScan
+                )
+            }
+
+            DefenseTab.WIFI -> {
+                WifiAuditSection(
+                    report = wifiReport,
+                    isScanning = isScanningWifi,
+                    findingsSavedCount = wifiFindingsSaved,
+                    onRunAudit = onRunWifiAudit,
+                    onSaveFindings = onSaveWifiFindings
                 )
             }
 

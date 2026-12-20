@@ -101,6 +101,9 @@ fun NetShieldApp(
     val integrityReport by viewModel.integrityReport.collectAsStateWithLifecycle()
     val auditedApps by viewModel.auditedApps.collectAsStateWithLifecycle()
     val isAuditingApps by viewModel.isAuditingApps.collectAsStateWithLifecycle()
+    val wifiReport by viewModel.wifiReport.collectAsStateWithLifecycle()
+    val isScanningWifi by viewModel.isScanningWifi.collectAsStateWithLifecycle()
+    val wifiFindingsSaved by viewModel.wifiFindingsSaved.collectAsStateWithLifecycle()
     val firewallState by viewModel.firewallState.collectAsStateWithLifecycle()
     val scannerState by viewModel.scannerState.collectAsStateWithLifecycle()
     val scopeState by viewModel.scopeState.collectAsStateWithLifecycle()
@@ -208,9 +211,14 @@ fun NetShieldApp(
                                     integrityReport = integrityReport,
                                     auditedApps = auditedApps,
                                     isAuditingApps = isAuditingApps,
+                                    wifiReport = wifiReport,
+                                    isScanningWifi = isScanningWifi,
+                                    wifiFindingsSaved = wifiFindingsSaved,
                                     firewallState = firewallState,
                                     onRunIntegrityScan = viewModel::runIntegrityScan,
                                     onRunAppAudit = viewModel::runAppAudit,
+                                    onRunWifiAudit = viewModel::runWifiAudit,
+                                    onSaveWifiFindings = viewModel::saveWifiFindings,
                                     onAddBlockedDomain = viewModel::addBlockedDomain,
                                     onRemoveBlockedDomain = viewModel::removeBlockedDomain,
                                     onAddBlockedIp = viewModel::addBlockedIp,

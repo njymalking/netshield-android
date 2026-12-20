@@ -9,6 +9,8 @@ import com.example.data.defense.AppRiskAuditor
 import com.example.data.defense.AuditedApp
 import com.example.data.defense.DeviceIntegrityDetector
 import com.example.data.defense.DeviceIntegrityReport
+import com.example.data.defense.WifiAuditReport
+import com.example.data.defense.WifiSecurityAuditor
 import com.example.data.local.ChecklistPreferences
 import com.example.data.local.FindingEntity
 import com.example.data.local.FindingsRepository
@@ -141,6 +143,15 @@ class NetShieldViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isAuditingApps = MutableStateFlow(false)
     val isAuditingApps: StateFlow<Boolean> = _isAuditingApps.asStateFlow()
 
+    private val _wifiReport = MutableStateFlow<WifiAuditReport?>(null)
+    val wifiReport: StateFlow<WifiAuditReport?> = _wifiReport.asStateFlow()
+
+    private val _isScanningWifi = MutableStateFlow(false)
+    val isScanningWifi: StateFlow<Boolean> = _isScanningWifi.asStateFlow()
+
+    private val _wifiFindingsSaved = MutableStateFlow(0)
+    val wifiFindingsSaved: StateFlow<Int> = _wifiFindingsSaved.asStateFlow()
+
     val firewallState: StateFlow<FirewallUiState> = FirewallStateHolder.state
 
     init {
@@ -197,6 +208,29 @@ class NetShieldViewModel(application: Application) : AndroidViewModel(applicatio
         FirewallStateHolder.removeBlockedIp(getApplication<Application>().applicationContext, ip)
 
     fun clearPacketLogs() = FirewallStateHolder.clearLogs()
+
+    fun runWifiAudit() {
+        if (_isScanningWifi.value) return
+        _isScanningWifi.value = true
+        _wifiFindingsSaved.value = 0
+        viewModelScope.launch {
+            val report = withContext(Dispatchers.IO) {
+                WifiSecurityAuditor.scanPassive(getApplication<Application>().applicationContext)
+            }
+            _wifiReport.value = report
+            _isScanningWifi.value = false
+        }
+    }
+
+    fun saveWifiFindings() {
+        val nets = _wifiReport.value?.networks ?: return
+        val generated = WifiSecurityAuditor.toFindings(nets)
+        if (generated.isEmpty()) return
+        viewModelScope.launch {
+            findingsRepo.upsertAll(generated)
+            _wifiFindingsSaved.value = generated.size
+        }
+    }
 
     // ── Scope Guard Actions ──
     fun updateScopeInput(value: String) {
