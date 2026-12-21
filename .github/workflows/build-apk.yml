@@ -1,14 +1,22 @@
-name: Build Android APK
+name: NetShield Android CI and APK Build
 
 on:
   push:
-    branches: [ main, master ]
+    branches: ["**"]
+  pull_request:
+    branches: [main, master]
   workflow_dispatch:
 
-jobs:
-  build:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
 
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.parallel=true
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,49 +27,59 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Accept Android SDK licenses
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android API 37 components
         run: |
-          SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -z "$SDK_DIR" ] && [ -d "/usr/local/lib/android/sdk" ]; then
-            SDK_DIR="/usr/local/lib/android/sdk"
-          fi
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
-          if [ -n "$SDKMANAGER" ]; then
-            yes | "$SDKMANAGER" --licenses > /dev/null || true
-          fi
+          sdkmanager --install "platforms;android-37" "build-tools;36.0.0" "platform-tools"
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
 
       - name: Prepare debug keystore
         run: |
-          if [ ! -f debug.keystore ]; then
-            if [ -f debug.keystore.base64 ]; then
-              base64 -d debug.keystore.base64 > debug.keystore
-            else
-              keytool -genkeypair -v \
-                -keystore debug.keystore \
-                -storepass android \
-                -alias androiddebugkey \
-                -keypass android \
-                -keyalg RSA \
-                -keysize 2048 \
-                -validity 10000 \
-                -dname "CN=Android Debug,O=Android,C=US"
-            fi
-          fi
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
 
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Run Core tests, Desktop compilation, and Android unit tests
+        run: gradle :forensics-core:test :forensics-desktop:compileKotlin :app:testDebugUnitTest --no-daemon
 
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: gradle :app:assembleDebug --no-daemon
 
-      - name: Upload Debug APK artifact
+      - name: Prepare disposable CI-only release signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore ci-release-test.jks \
+            -storepass ci-only-not-for-distribution \
+            -alias upload \
+            -keypass ci-only-not-for-distribution \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=NetShield CI Test,O=NetShield,C=US"
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/ci-release-test.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=ci-only-not-for-distribution" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=ci-only-not-for-distribution" >> "$GITHUB_ENV"
+
+      - name: Build R8-minified CI test-signed Release APK (not for store distribution)
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Upload APK and R8 mapping artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: NetShield-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: NetShield-Stage14-APKs
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: error
+          retention-days: 14

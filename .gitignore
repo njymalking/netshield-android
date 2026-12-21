@@ -17,3 +17,12 @@ local.properties
 .env
 debug.keystore
 .android-preview/
+*.jks
+*.keystore
+*.p12
+*.pem
+*.key
+ci-release-test.jks
+my-upload-key.jks
+google-services.json
+app/google-services.json

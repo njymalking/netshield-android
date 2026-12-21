@@ -65,4 +65,5 @@
     <string name="confirm_clear_body">سيتم حذف جميع نتائج الفحوصات المحفوظة على هذا الجهاز نهائياً.</string>
     <string name="cancel">إلغاء</string>
     <string name="confirm">تأكيد</string>
+    <string name="nav_forensics">التحقيق الجنائي</string>
 </resources>

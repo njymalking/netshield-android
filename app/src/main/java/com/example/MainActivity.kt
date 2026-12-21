@@ -17,11 +17,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Lan
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Policy
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.Lan
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Icon
@@ -55,6 +57,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.DefenseScreen
 import com.example.ui.screens.FindingsScreen
+import com.example.ui.screens.forensics.ForensicsLabScreen
 import com.example.ui.screens.ScannerScreen
 import com.example.ui.screens.ToolsHubScreen
 import com.example.ui.state.NetShieldViewModel
@@ -71,7 +74,8 @@ private enum class NetShieldDestination(
     DEFENSE("defense", R.string.nav_defense, Icons.Rounded.Policy, Icons.Outlined.Policy),
     SCANNER("scanner", R.string.nav_scanner, Icons.Rounded.Lan, Icons.Outlined.Lan),
     FINDINGS("findings", R.string.nav_findings, Icons.Rounded.BugReport, Icons.Outlined.BugReport),
-    TOOLS("tools", R.string.nav_tools, Icons.Rounded.Build, Icons.Outlined.Build)
+    TOOLS("tools", R.string.nav_tools, Icons.Rounded.Build, Icons.Outlined.Build),
+    FORENSICS("forensics", R.string.nav_forensics, Icons.Rounded.FolderOpen, Icons.Outlined.FolderOpen)
 }
 
 class MainActivity : ComponentActivity() {
@@ -272,7 +276,6 @@ fun NetShieldApp(
                                     gatewayIp = snapshot.gatewayIp,
                                     records = history,
                                     onScopeInputChange = viewModel::updateScopeInput,
-                                    onToggleEnforced = viewModel::setScopeEnforced,
                                     onAddTarget = viewModel::addScopeTarget,
                                     onRemoveTarget = viewModel::removeScopeTarget,
                                     onPasswordChange = viewModel::updatePasswordInput,
@@ -288,6 +291,15 @@ fun NetShieldApp(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .widthIn(max = 720.dp)
+                                )
+                            }
+                        }
+                        composable(NetShieldDestination.FORENSICS.route) {
+                            Box(contentAlignment = Alignment.TopCenter, modifier = Modifier.fillMaxSize()) {
+                                ForensicsLabScreen(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 900.dp)
                                 )
                             }
                         }

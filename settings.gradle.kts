@@ -24,4 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "NetShield"
 
-include(":app")
+include(":app", ":forensics-core", ":forensics-desktop")

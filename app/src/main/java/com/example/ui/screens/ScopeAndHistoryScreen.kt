@@ -31,7 +31,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -63,7 +62,6 @@ fun ScopeAndHistoryScreen(
     gatewayIp: String,
     records: List<ScanRecord>,
     onScopeInputChange: (String) -> Unit,
-    onToggleEnforced: (Boolean) -> Unit,
     onAddTarget: (String) -> Unit,
     onRemoveTarget: (String) -> Unit,
     onDeleteRecord: (Long) -> Unit,
@@ -119,27 +117,16 @@ fun ScopeAndHistoryScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "فرض قائمة النطاق (Scope Guard)",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "يمنع فحص أي هدف غير مضاف في القائمة البيضاء.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Switch(
-                                    checked = scopeState.enforced,
-                                    onCheckedChange = onToggleEnforced,
-                                    modifier = Modifier.testTag("scope_enforce_switch")
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "فرض قائمة النطاق (Scope Guard)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "الحماية مفعّلة دائماً. لا يمكن بدء أي فحص إلا لهدف أُضيف صراحةً إلى القائمة البيضاء.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
