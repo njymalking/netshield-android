@@ -428,32 +428,36 @@ private fun CaseCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         onClick = onOpenEvidence,
                         contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("الأدلة (${item.evidenceCount})")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("الأدلة (${item.evidenceCount})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     OutlinedButton(
                         onClick = onOpenCustody,
                         contentPadding = PaddingValues(horizontal = 10.dp),
-                        modifier = Modifier.height(48.dp)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
                     ) {
                         Icon(Icons.Rounded.Link, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("الحيازة (${item.custodyCount})")
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("الحيازة (${item.custodyCount})", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                Row {
+                Row(
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     IconButton(onClick = onExportHtml) {
                         Icon(Icons.Rounded.Description, contentDescription = "تصدير تقرير القضية HTML", tint = CyberEmerald)
                     }

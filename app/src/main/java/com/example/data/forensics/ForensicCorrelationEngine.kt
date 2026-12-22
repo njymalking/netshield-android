@@ -47,7 +47,8 @@ object ForensicCorrelationEngine {
         chainVerification: CustodyVerificationResult?,
         findings: List<FindingEntity>,
         diskReport: DiskImageAnalysisReport?,
-        deepReport: DeepFilesystemReport?
+        deepReport: DeepFilesystemReport?,
+        fat32ForensicReport: Fat32ForensicReport? = null
     ): CorrelationReport {
         val alerts = mutableListOf<CorrelationAlert>()
 
@@ -162,6 +163,38 @@ object ForensicCorrelationEngine {
                         sourceModules = "NTFS Timeline",
                         detail = "أمثلة: $sample. هذه ملاحظة وصفية وقد تنتج عن نقل مشروع أو تعديل زمني.",
                         recommendation = "طابق الطوابع الزمنية مع السجلات الأخرى و\$LogFile قبل استخلاص أي استنتاج."
+                    )
+                )
+            }
+        }
+
+        // 5b. FAT32 deleted entries & MAC timestamp anomalies
+        fat32ForensicReport?.let { fat ->
+            if (fat.totalDeleted > 0) {
+                val sampleNames = fat.volumes.flatMap { it.entries }.filter { it.isDeleted }
+                    .take(3).joinToString(", ") { it.displayName }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "fat32:deleted",
+                        title = "ملفات محذوفة مكتشفة في FAT32 (${fat.totalDeleted})",
+                        severity = CorrelationSeverity.MEDIUM,
+                        sourceModules = "FAT32 Forensics",
+                        detail = "أمثلة: $sampleNames. يمكن محاولة الاسترداد التجريبي من تبويب FAT32/NTFS.",
+                        recommendation = "استخرج الملفات المحذوفة فوراً للقراءة فقط واحسب بصمتها قبل الكتابة على أي وسيط."
+                    )
+                )
+            }
+            if (fat.totalAnomalies > 0) {
+                val sampleNames = fat.volumes.flatMap { it.entries }.filter { it.timestampAnomaly }
+                    .take(3).joinToString(", ") { it.displayName }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "fat32:mac_anomaly",
+                        title = "شذوذ في الطوابع الزمنية MAC في FAT32 (${fat.totalAnomalies})",
+                        severity = CorrelationSeverity.HIGH,
+                        sourceModules = "FAT32 Metadata",
+                        detail = "تاريخ التعديل أقدم من تاريخ الإنشاء في: $sampleNames (قد ينتج عن نسخ الملف أو تعديل الزمن).",
+                        recommendation = "قارن بيانات الملف ومحتواه مع السجلات الأخرى."
                     )
                 )
             }

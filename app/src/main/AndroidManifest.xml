@@ -14,6 +14,7 @@
 
     <!-- Play-policy compliant package visibility for launchable apps (avoids QUERY_ALL_PACKAGES) -->
     <queries>
+        <package android:name="com.termux" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />

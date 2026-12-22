@@ -55,7 +55,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.forensics.DiskImageAnalysisReport
+import com.example.data.forensics.Fat32ForensicEntry
 import com.example.data.forensics.HexDumpLine
+import com.example.data.forensics.SignatureHit
 import com.example.data.network.CheckSeverity
 import com.example.ui.components.MonoValueText
 import com.example.ui.components.SeverityPill
@@ -67,6 +69,7 @@ import com.example.ui.theme.CyberEmerald
 import java.util.Locale
 
 private enum class LabSection(val labelAr: String) {
+    ACQUIRE("الاستحواذ"),
     PARTITIONS("الأقسام والأنظمة"),
     DEEP("FAT32/NTFS"),
     SIGNATURES("التواقيع المرشحة"),
@@ -81,10 +84,17 @@ fun ForensicLabScreen(
     onLoadHexSlice: (Uri, Long, Int) -> Unit,
     onClearFeedback: () -> Unit,
     onRunCorrelation: () -> Unit = {},
+    onInspectFat32Entry: (Fat32ForensicEntry) -> Unit = {},
+    onInspectSignatureHit: (SignatureHit) -> Unit = {},
+    onExportExtractedFile: (Uri) -> Unit = {},
+    onClearInspectedFile: () -> Unit = {},
+    onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit = { _, _, _, _ -> },
+    onRegisterArchiveAsEvidence: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var sectorSize by rememberSaveable { mutableIntStateOf(512) }
     var activeSection by rememberSaveable { mutableStateOf(LabSection.PARTITIONS) }
+    var fat32Filter by rememberSaveable { mutableStateOf(Fat32EntryFilter.ALL) }
     var hexOffsetInput by rememberSaveable { mutableStateOf("0") }
 
     val picker = rememberLauncherForActivityResult(
@@ -166,9 +176,9 @@ fun ForensicLabScreen(
         }
 
         item {
-            val deepCount = uiState.deepReport?.let { deep ->
-                deep.fat32Roots.sumOf { it.entries.size } + deep.ntfsStreams.sumOf { it.timeline.size }
-            } ?: 0
+            val deepCount = (uiState.fat32ForensicReport?.volumes?.sumOf { it.entries.size } ?: 0) +
+                (uiState.deepReport?.ntfsStreams?.sumOf { it.timeline.size } ?: 0)
+            val hasDeepData = uiState.fat32ForensicReport != null || uiState.deepReport != null
             val correlationCount = uiState.correlationReport?.alerts?.size
 
             Row(
@@ -179,12 +189,13 @@ fun ForensicLabScreen(
             ) {
                 LabSection.entries.forEach { sec ->
                     val label = when (sec) {
+                        LabSection.ACQUIRE -> sec.labelAr
                         LabSection.PARTITIONS -> if (report != null) {
                             "${sec.labelAr} (${report.partitions.size + report.filesystems.size})"
                         } else {
                             sec.labelAr
                         }
-                        LabSection.DEEP -> if (uiState.deepReport != null) {
+                        LabSection.DEEP -> if (hasDeepData) {
                             "${sec.labelAr} ($deepCount)"
                         } else {
                             sec.labelAr
@@ -211,13 +222,37 @@ fun ForensicLabScreen(
             }
         }
 
-        if (activeSection == LabSection.CORRELATION) {
+        if (uiState.isExtractingFile) {
+            item {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+            }
+        }
+
+        if (activeSection == LabSection.ACQUIRE) {
+            acquisitionSectionItems(
+                isAcquiring = uiState.isAcquiring,
+                lastResult = uiState.lastAcquisition,
+                onCreateLogicalArchive = onCreateLogicalArchive,
+                onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
+            )
+        } else if (activeSection == LabSection.CORRELATION) {
             correlationSectionItems(
                 report = uiState.correlationReport,
                 onRunCorrelation = onRunCorrelation
             )
         } else if (activeSection == LabSection.DEEP) {
-            deepFilesystemItems(deepReport = uiState.deepReport)
+            if (uiState.fat32ForensicReport?.volumes?.isNotEmpty() == true) {
+                fat32ForensicItems(
+                    report = uiState.fat32ForensicReport,
+                    activeFilter = fat32Filter,
+                    isExtracting = uiState.isExtractingFile,
+                    onSelectFilter = { fat32Filter = it },
+                    onInspectEntry = onInspectFat32Entry
+                )
+            }
+            if (uiState.deepReport?.ntfsStreams?.isNotEmpty() == true || uiState.fat32ForensicReport?.volumes?.isEmpty() != false) {
+                deepFilesystemItems(deepReport = uiState.deepReport)
+            }
         } else if (report == null) {
             item {
                 EmptyForensicsCard(
@@ -354,19 +389,34 @@ fun ForensicLabScreen(
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(18.dp))
-                                        Column {
-                                            Text(hit.signatureName, style = MaterialTheme.typography.titleSmall)
-                                            MonoValueText(text = hit.hexPreview, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Icon(Icons.Rounded.Fingerprint, contentDescription = null, tint = CyberCyan, modifier = Modifier.size(18.dp))
+                                            Column {
+                                                Text(hit.signatureName, style = MaterialTheme.typography.titleSmall)
+                                                MonoValueText(text = hit.hexPreview, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
                                         }
+                                        MonoValueText(text = "0x%X".format(Locale.US, hit.offset), color = CyberEmerald)
                                     }
-                                    MonoValueText(text = "0x%X".format(Locale.US, hit.offset), color = CyberEmerald)
+                                    OutlinedButton(
+                                        onClick = { onInspectSignatureHit(hit) },
+                                        enabled = !uiState.isExtractingFile,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("carve_signature_button")
+                                    ) {
+                                        Text("نحت وفحص التوقيع (SHA-256 / Entropy / EXIF)")
+                                    }
                                 }
                             }
                         }
@@ -436,10 +486,18 @@ fun ForensicLabScreen(
                     }
                 }
 
-                LabSection.DEEP, LabSection.CORRELATION -> Unit
+                LabSection.ACQUIRE, LabSection.DEEP, LabSection.CORRELATION -> Unit
             }
         }
 
         item { Spacer(modifier = Modifier.height(16.dp)) }
+    }
+
+    uiState.inspectedFile?.let { analysis ->
+        ExtractedFileAnalysisDialog(
+            analysis = analysis,
+            onExport = onExportExtractedFile,
+            onDismiss = onClearInspectedFile
+        )
     }
 }

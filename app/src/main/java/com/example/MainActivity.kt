@@ -226,32 +226,48 @@ fun NetShieldApp(
             contentWindowInsets = WindowInsets.safeDrawing,
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
-                if (!useRail) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 0.dp
-                    ) {
-                        NetShieldDestination.entries.forEach { dest ->
-                            val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = stringResource(dest.labelRes)
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (!useRail) {
+                            NavigationBar(
+                                containerColor = MaterialTheme.colorScheme.surface,
+                                tonalElevation = 0.dp
+                            ) {
+                                NetShieldDestination.entries.forEach { dest ->
+                                    val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTo(dest) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = stringResource(dest.labelRes)
+                                            )
+                                        },
+                                        label = {
+                                            Text(
+                                                text = stringResource(dest.labelRes),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        },
+                                        modifier = Modifier.testTag("nav_${dest.route}")
                                     )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(dest.labelRes),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_${dest.route}")
-                            )
+                                }
+                            }
                         }
+                        Text(
+                            text = stringResource(R.string.developer_credit),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .testTag("developer_credit_footer")
+                        )
                     }
                 }
             }
@@ -431,6 +447,15 @@ fun NetShieldApp(
                                     onLoadHexSlice = forensicsViewModel::loadHexSlice,
                                     onClearForensicsFeedback = forensicsViewModel::clearFeedback,
                                     onRunCorrelation = { forensicsViewModel.runCorrelation(findings) },
+                                    onInspectFat32Entry = forensicsViewModel::inspectFat32Entry,
+                                    onInspectSignatureHit = forensicsViewModel::inspectSignatureHit,
+                                    onExportExtractedFile = forensicsViewModel::exportExtractedFile,
+                                    onClearInspectedFile = forensicsViewModel::clearInspectedFile,
+                                    onCreateLogicalArchive = forensicsViewModel::runLogicalAcquisition,
+                                    onRegisterArchiveAsEvidence = { uri ->
+                                        forensicsViewModel.inspectPickedFile(uri)
+                                        activeToolsTab = ToolsSubTab.EVIDENCE
+                                    },
                                     scopeState = scopeState,
                                     cryptoState = cryptoState,
                                     gatewayIp = snapshot.gatewayIp,

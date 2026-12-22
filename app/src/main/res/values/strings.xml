@@ -75,4 +75,5 @@
     <string name="forensics_custody_title">سلسلة الحيازة (SHA-256)</string>
     <string name="forensics_dashboard_card_title">مختبر القضايا والأدلة والحيازة</string>
     <string name="forensics_dashboard_card_desc">تسجيل القضايا، ربط الأدلة ببصمة SHA-256، وتتبع سلسلة الحيازة المترابطة محلياً.</string>
+    <string name="developer_credit">برمجة وتطوير المهندس نجم الدين الشعبي</string>
 </resources>

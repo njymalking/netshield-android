@@ -4,14 +4,19 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.defense.VaultLockManager
+import com.example.data.forensics.AcquisitionTargetType
 import com.example.data.forensics.ByteArrayEvidenceReader
 import com.example.data.forensics.CaseReportExporter
 import com.example.data.forensics.DeepFilesystemAnalyzer
 import com.example.data.forensics.DeepFilesystemReport
 import com.example.data.forensics.DiskImageAnalyzer
+import com.example.data.forensics.ExtractedFileAnalyzer
+import com.example.data.forensics.Fat32ForensicExtractor
 import com.example.data.forensics.ForensicCorrelationEngine
+import com.example.data.forensics.LogicalAcquisitionEngine
 import com.example.data.forensics.NtfsStreamReport
 import com.example.data.forensics.NtfsTimelineItem
+import com.example.data.forensics.SignatureHit
 import com.example.data.local.CasePriority
 import com.example.data.local.CaseRepository
 import com.example.data.local.CaseStatus
@@ -552,5 +557,202 @@ class NetShieldForensicsTest {
         if (!manager.isDeviceSecure()) {
             assertEquals(null, manager.createUnlockIntent("Title", "Desc"))
         }
+    }
+
+    // ── Fat32ForensicExtractor & ExtractedFileAnalyzer Tests ──
+
+    @Test
+    fun `fat32 forensic extractor reconstructs LFN, finds deleted entries, detects MAC anomaly, and recovers bytes`() {
+        val bps = 512
+        val reserved = 2
+        val fatCount = 1
+        val fatSize = 1
+        val dataOff = (reserved + fatCount * fatSize) * bps
+        val image = ByteArray(dataOff + bps * 6)
+        val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        bb.putShort(11, bps.toShort())
+        image[13] = 1
+        bb.putShort(14, reserved.toShort())
+        image[16] = fatCount.toByte()
+        bb.putInt(36, fatSize)
+        bb.putInt(44, 2)
+
+        // FAT chain: root cluster 2 = EOC, file cluster 3 = EOC
+        bb.putInt(reserved * bps + 2 * 4, 0x0FFFFFFF)
+        bb.putInt(reserved * bps + 3 * 4, 0x0FFFFFFF)
+
+        // Helper to pack DOS date: ((year-1980) << 9) | (month << 5) | day
+        fun dosDate(y: Int, m: Int, d: Int): Short = (((y - 1980) shl 9) or (m shl 5) or d).toShort()
+        fun dosTime(h: Int, m: Int, s: Int): Short = ((h shl 11) or (m shl 5) or (s / 2)).toShort()
+
+        // Entry 0: LFN fragment for "MyReport.txt" (last/single entry => 0x41)
+        val lfnOff = dataOff
+        image[lfnOff] = 0x41
+        image[lfnOff + 11] = 0x0F
+        val lfnName = "MyReport.txt".toCharArray()
+        val lfnOffsets = listOf(1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30)
+        lfnOffsets.forEachIndexed { idx, rel ->
+            val code = when {
+                idx < lfnName.size -> lfnName[idx].code
+                idx == lfnName.size -> 0x0000
+                else -> 0xFFFF
+            }
+            image[lfnOff + rel] = (code and 0xFF).toByte()
+            image[lfnOff + rel + 1] = ((code shr 8) and 0xFF).toByte()
+        }
+
+        // Entry 1: Active file pointing to cluster 3 with MAC anomaly (Modified 2025 < Created 2026)
+        val activePayload = "Hello Forensic World!".toByteArray(Charsets.US_ASCII)
+        val e1 = dataOff + 32
+        "MYREPO~1TXT".toByteArray(Charsets.US_ASCII).copyInto(image, e1)
+        image[e1 + 11] = 0x20
+        bb.putShort(e1 + 14, dosTime(12, 0, 0))
+        bb.putShort(e1 + 16, dosDate(2026, 5, 10)) // Created 2026
+        bb.putShort(e1 + 18, dosDate(2026, 5, 11)) // Accessed
+        bb.putShort(e1 + 22, dosTime(9, 0, 0))
+        bb.putShort(e1 + 24, dosDate(2025, 1, 1))  // Modified 2025 (anomaly!)
+        bb.putShort(e1 + 26, 3)                    // Cluster 3
+        bb.putInt(e1 + 28, activePayload.size)
+        activePayload.copyInto(image, dataOff + (3 - 2) * bps)
+
+        // Entry 2: Deleted file (0xE5) pointing to cluster 4
+        val deletedPayload = "DELETED_SECRET_DATA".toByteArray(Charsets.US_ASCII)
+        val e2 = dataOff + 64
+        "SECRET  TXT".toByteArray(Charsets.US_ASCII).copyInto(image, e2)
+        image[e2] = 0xE5.toByte()
+        image[e2 + 11] = 0x20
+        bb.putShort(e2 + 26, 4) // Cluster 4 (FAT left zeroed as after delete)
+        bb.putInt(e2 + 28, deletedPayload.size)
+        deletedPayload.copyInto(image, dataOff + (4 - 2) * bps)
+
+        // End of directory
+        image[dataOff + 96] = 0x00
+
+        val reader = ByteArrayEvidenceReader(image)
+        val report = Fat32ForensicExtractor.scanVolume(reader, 0L, image.size.toLong())
+        assertEquals(1, report.activeCount)
+        assertEquals(1, report.deletedCount)
+        assertEquals(1, report.anomalyCount)
+
+        val active = report.entries.first { !it.isDeleted }
+        assertEquals("MyReport.txt", active.displayName)
+        assertTrue(active.timestampAnomaly)
+        val extractedActive = Fat32ForensicExtractor.extractEntryBytes(reader, active)
+        assertEquals("Hello Forensic World!", String(extractedActive.bytes, Charsets.US_ASCII))
+
+        val deleted = report.entries.first { it.isDeleted }
+        assertTrue(deleted.isDeleted)
+        val recovered = Fat32ForensicExtractor.extractEntryBytes(reader, deleted)
+        assertEquals("DELETED_SECRET_DATA", String(recovered.bytes, Charsets.US_ASCII))
+
+        // Verify correlation engine emits both deleted-file and MAC-anomaly alerts
+        val fatSummary = com.example.data.forensics.Fat32ForensicReport(listOf(report), 1, 1, 1)
+        val corr = ForensicCorrelationEngine.correlate(emptyList(), emptyList(), null, emptyList(), null, null, fatSummary)
+        assertTrue(corr.alerts.any { it.id == "fat32:deleted" })
+        assertTrue(corr.alerts.any { it.id == "fat32:mac_anomaly" })
+    }
+
+    @Test
+    fun `extracted file analyzer detects magic mismatch, computes entropy, parses JPEG EXIF, and carves PNG`() {
+        // 1. Disguised PDF named "notes.txt"
+        val fakePdf = "%PDF-1.7\n1 0 obj\n<< /Title (Hidden) >>\n%%EOF\n".toByteArray(Charsets.US_ASCII)
+        val pdfAnalysis = ExtractedFileAnalyzer.analyze("notes.txt", "test", fakePdf, false, "ok")
+        assertEquals("PDF", pdfAnalysis.detectedMagic)
+        assertTrue(pdfAnalysis.extensionMismatch)
+        assertEquals(64, pdfAnalysis.sha256.length)
+        assertEquals(32, pdfAnalysis.md5.length)
+        assertTrue(pdfAnalysis.stringsPreview.any { it.contains("Hidden") })
+        assertTrue(pdfAnalysis.entropy < 5.5)
+
+        // 2. Minimal JPEG with APP1 EXIF IFD (Make = "NetCam")
+        val makeBytes = "NetCam\u0000".toByteArray(Charsets.US_ASCII)
+        val tiffLen = 8 + 2 + 12 + 4 + makeBytes.size
+        val segLen = 2 + 6 + tiffLen
+        val jpeg = ByteArray(2 + 2 + segLen + 2)
+        val jb = ByteBuffer.wrap(jpeg).order(ByteOrder.LITTLE_ENDIAN)
+        jpeg[0] = 0xFF.toByte(); jpeg[1] = 0xD8.toByte()
+        jpeg[2] = 0xFF.toByte(); jpeg[3] = 0xE1.toByte()
+        jpeg[4] = ((segLen shr 8) and 0xFF).toByte(); jpeg[5] = (segLen and 0xFF).toByte()
+        "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII).copyInto(jpeg, 6)
+        val tiff = 12
+        "II".toByteArray(Charsets.US_ASCII).copyInto(jpeg, tiff)
+        jb.putShort(tiff + 2, 42)
+        jb.putInt(tiff + 4, 8)
+        jb.putShort(tiff + 8, 1) // 1 entry
+        jb.putShort(tiff + 10, 0x010F) // Make tag
+        jb.putShort(tiff + 12, 2)      // ASCII
+        jb.putInt(tiff + 14, makeBytes.size)
+        jb.putInt(tiff + 18, 8 + 2 + 12 + 4)
+        makeBytes.copyInto(jpeg, tiff + 8 + 2 + 12 + 4)
+        jpeg[jpeg.size - 2] = 0xFF.toByte(); jpeg[jpeg.size - 1] = 0xD9.toByte()
+        val exif = ExtractedFileAnalyzer.parseJpegExifBasic(jpeg)
+        assertEquals("NetCam", exif["Make"])
+
+        // 3. Footer-aware PNG carving
+        val pngHdr = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val pngEnd = byteArrayOf(0x49, 0x45, 0x4E, 0x44, 0xAE.toByte(), 0x42, 0x60, 0x82.toByte())
+        val blob = ByteArray(10) + pngHdr + ByteArray(20) + pngEnd + ByteArray(40)
+        val carved = ExtractedFileAnalyzer.carveSignatureHit(
+            ByteArrayEvidenceReader(blob),
+            SignatureHit("PNG", 10L, "89 50 4E 47")
+        )
+        assertEquals("PNG", carved.detectedMagic)
+        assertEquals((pngHdr.size + 20 + pngEnd.size).toLong(), carved.sizeBytes)
+        assertTrue(carved.recoveryNote.contains("IEND"))
+    }
+
+    // ── LogicalAcquisitionEngine Security & Script Builder Tests ──
+
+    @Test
+    fun `logical acquisition engine quotes shell args safely, blocks bad paths, and generates all scripts`() {
+        // Shell quoting prevents injection of quotes/command substitution
+        val quoted = LogicalAcquisitionEngine.shellQuote("/tmp/my 'dir'; \$(id)")
+        assertEquals("'/tmp/my '\"'\"'dir'\"'\"'; \\\$(id)'".replace("\\$", "$"), quoted)
+
+        // Output filename strips path traversal & enforces extension
+        assertEquals("evil.img", LogicalAcquisitionEngine.sanitizeOutputName("../../etc/evil", ".img"))
+        assertEquals("case_dump.tar.gz", LogicalAcquisitionEngine.sanitizeOutputName("case dump", ".tar.gz"))
+
+        // Logical script
+        val logical = LogicalAcquisitionEngine.buildTermuxScript(
+            AcquisitionTargetType.LOGICAL_FILES,
+            "/storage/emulated/0/My Folder",
+            "phone_backup"
+        ).getOrThrow()
+        assertTrue(logical.contains("tar -czf"))
+        assertTrue(logical.contains("sha256sum"))
+        assertTrue(logical.contains("'/storage/emulated/0/My Folder'"))
+
+        // Physical rejects non-block device paths
+        assertTrue(
+            LogicalAcquisitionEngine.buildTermuxScript(
+                AcquisitionTargetType.PHYSICAL_DEVICE,
+                "/storage/emulated/0/Download",
+                "bad.img"
+            ).isFailure
+        )
+
+        // Physical accepts /dev/block/* and includes confirmation + SHA-256 + read-only dd
+        val physical = LogicalAcquisitionEngine.buildTermuxScript(
+            AcquisitionTargetType.PHYSICAL_DEVICE,
+            "/dev/block/mmcblk1",
+            "sd_card.img"
+        ).getOrThrow()
+        assertTrue(physical.contains("dd if=\"\$SRC\" of=\"\$OUT_PATH\" bs=4M conv=sync,noerror"))
+        assertTrue(physical.contains("Confirm READ-ONLY dd"))
+        assertTrue(physical.contains("sha256sum"))
+
+        // FAT32 lab script clamps volume label and creates clean image
+        val lab = LogicalAcquisitionEngine.buildTermuxScript(
+            AcquisitionTargetType.FAT32_LAB,
+            "",
+            "lab_test",
+            fat32SizeMb = 64,
+            volumeLabel = "my lab!@#"
+        ).getOrThrow()
+        assertTrue(lab.contains("mkfs.vfat -F 32 -n 'MYLAB'"))
+        assertTrue(lab.contains("mcopy -i"))
+        assertTrue(lab.contains("sha256sum"))
     }
 }

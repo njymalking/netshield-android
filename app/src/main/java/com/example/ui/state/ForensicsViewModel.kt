@@ -13,8 +13,16 @@ import com.example.data.forensics.DeepFilesystemAnalyzer
 import com.example.data.forensics.DeepFilesystemReport
 import com.example.data.forensics.DiskImageAnalysisReport
 import com.example.data.forensics.DiskImageAnalyzer
+import com.example.data.forensics.ExtractedFileAnalysis
+import com.example.data.forensics.ExtractedFileAnalyzer
+import com.example.data.forensics.Fat32ForensicEntry
+import com.example.data.forensics.Fat32ForensicExtractor
+import com.example.data.forensics.Fat32ForensicReport
 import com.example.data.forensics.ForensicCorrelationEngine
 import com.example.data.forensics.HexDumpLine
+import com.example.data.forensics.LogicalAcquisitionEngine
+import com.example.data.forensics.LogicalArchiveResult
+import com.example.data.forensics.SignatureHit
 import com.example.data.local.FindingEntity
 import com.example.data.local.CaseEntity
 import com.example.data.local.CasePriority
@@ -47,11 +55,16 @@ data class ExportedPayload(
 data class ForensicsUiState(
     val isInspectingFile: Boolean = false,
     val isAnalyzingImage: Boolean = false,
+    val isExtractingFile: Boolean = false,
+    val isAcquiring: Boolean = false,
     val verifyingEvidenceId: Long? = null,
     val pendingSafInspection: SafEvidenceInspection? = null,
     val activeImageUri: String? = null,
     val diskReport: DiskImageAnalysisReport? = null,
     val deepReport: DeepFilesystemReport? = null,
+    val fat32ForensicReport: Fat32ForensicReport? = null,
+    val inspectedFile: ExtractedFileAnalysis? = null,
+    val lastAcquisition: LogicalArchiveResult? = null,
     val correlationReport: CorrelationReport? = null,
     val hexLines: List<HexDumpLine> = emptyList(),
     val selectedCaseFilterId: Long? = null,
@@ -63,6 +76,13 @@ data class ForensicsUiState(
     val exportedDossier: ExportedPayload? = null,
     val message: String? = null,
     val error: String? = null
+)
+
+private data class ImageAnalysisBundle(
+    val report: DiskImageAnalysisReport,
+    val deep: DeepFilesystemReport,
+    val fat32: Fat32ForensicReport,
+    val hex: List<HexDumpLine>
 )
 
 class ForensicsViewModel(application: Application) : AndroidViewModel(application) {
@@ -494,20 +514,23 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                     reader.use {
                         val report = DiskImageAnalyzer.analyze(it, sectorSize)
                         val deep = DeepFilesystemAnalyzer.analyzeFilesystems(it, report)
+                        val fat32 = Fat32ForensicExtractor.scanAllFat32(it, report)
                         val hex = DiskImageAnalyzer.readHexDump(it, 0L, 256)
-                        Triple(report, deep, hex)
+                        ImageAnalysisBundle(report, deep, fat32, hex)
                     }
                 }
             }
-            outcome.onSuccess { (report, deep, hex) ->
+            outcome.onSuccess { bundle ->
                 _uiState.update {
                     it.copy(
                         isAnalyzingImage = false,
                         activeImageUri = uri.toString(),
-                        diskReport = report,
-                        deepReport = deep,
-                        hexLines = hex,
-                        message = "اكتمل التحليل للقراءة فقط: ${report.detectedScheme} (${report.partitions.size} قسم، ${report.signatureHits.size} توقيع مرشح، ${deep.ntfsStreams.sumOf { s -> s.timeline.size }} سجل NTFS)."
+                        diskReport = bundle.report,
+                        deepReport = bundle.deep,
+                        fat32ForensicReport = bundle.fat32,
+                        inspectedFile = null,
+                        hexLines = bundle.hex,
+                        message = "اكتمل التحليل: ${bundle.report.detectedScheme} • نشط: ${bundle.fat32.totalActive} • محذوف: ${bundle.fat32.totalDeleted} • تواقيع: ${bundle.report.signatureHits.size}."
                     )
                 }
             }.onFailure { err ->
@@ -515,6 +538,122 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         isAnalyzingImage = false,
                         error = err.message ?: "تعذّر تحليل الصورة المختارة."
+                    )
+                }
+            }
+        }
+    }
+
+    fun inspectFat32Entry(entry: Fat32ForensicEntry) {
+        val uriStr = _uiState.value.activeImageUri ?: return
+        if (_uiState.value.isExtractingFile) return
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update { it.copy(isExtractingFile = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                DiskImageAnalyzer.openSeekableReader(ctx, Uri.parse(uriStr)).map { reader ->
+                    reader.use {
+                        val extracted = Fat32ForensicExtractor.extractEntryBytes(it, entry)
+                        ExtractedFileAnalyzer.analyze(
+                            fileName = entry.displayName.substringAfterLast('/'),
+                            sourceLabel = if (entry.isDeleted) "FAT32 محذوف (0xE5) • Cluster #${entry.firstCluster}" else "FAT32 • Cluster #${entry.firstCluster}",
+                            bytes = extracted.bytes,
+                            isDeletedOrCarved = entry.isDeleted,
+                            recoveryNote = extracted.recoveryNote,
+                            createdUtc = entry.createdUtc,
+                            modifiedUtc = entry.modifiedUtc,
+                            accessedDateUtc = entry.accessedDateUtc
+                        )
+                    }
+                }
+            }
+            res.onSuccess { analysis ->
+                _uiState.update { it.copy(isExtractingFile = false, inspectedFile = analysis) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExtractingFile = false, error = err.message ?: "تعذّر استخراج الملف.") }
+            }
+        }
+    }
+
+    fun inspectSignatureHit(hit: SignatureHit) {
+        val uriStr = _uiState.value.activeImageUri ?: return
+        if (_uiState.value.isExtractingFile) return
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update { it.copy(isExtractingFile = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                DiskImageAnalyzer.openSeekableReader(ctx, Uri.parse(uriStr)).map { reader ->
+                    reader.use { ExtractedFileAnalyzer.carveSignatureHit(it, hit) }
+                }
+            }
+            res.onSuccess { analysis ->
+                _uiState.update { it.copy(isExtractingFile = false, inspectedFile = analysis) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExtractingFile = false, error = err.message ?: "تعذّر نحت التوقيع.") }
+            }
+        }
+    }
+
+    fun exportExtractedFile(destUri: Uri) {
+        val current = _uiState.value.inspectedFile ?: return
+        val ctx = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    ctx.contentResolver.openOutputStream(destUri)?.use { out ->
+                        out.write(current.bytes)
+                    } ?: error("تعذّر فتح وجهة الحفظ.")
+                }
+            }
+            res.onSuccess {
+                _uiState.update { it.copy(message = "تم حفظ الملف المستخرج (${current.fileName} — ${current.sizeBytes} B) بنجاح.") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(error = err.message ?: "تعذّر حفظ الملف المستخرج.") }
+            }
+        }
+    }
+
+    fun clearInspectedFile() {
+        _uiState.update { it.copy(inspectedFile = null) }
+    }
+
+    fun runLogicalAcquisition(
+        sourceFileUris: List<Uri>,
+        sourceTreeUri: Uri?,
+        destZipUri: Uri,
+        archiveFileName: String
+    ) {
+        if (_uiState.value.isAcquiring) return
+        val ctx = getApplication<Application>().applicationContext
+        val selectedCase = _uiState.value.selectedCaseFilterId?.let { id ->
+            allCases.value.firstOrNull { it.id == id }
+        }
+        _uiState.update { it.copy(isAcquiring = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                LogicalAcquisitionEngine.createLogicalContainerZip(
+                    context = ctx,
+                    sourceFileUris = sourceFileUris,
+                    sourceTreeUri = sourceTreeUri,
+                    destZipUri = destZipUri,
+                    archiveFileName = archiveFileName,
+                    caseCode = selectedCase?.caseCode ?: "",
+                    examiner = selectedCase?.investigatorName ?: ""
+                )
+            }
+            res.onSuccess { result ->
+                _uiState.update {
+                    it.copy(
+                        isAcquiring = false,
+                        lastAcquisition = result,
+                        message = "تم إنشاء حاوية الأدلة (${result.fileName} — ${result.entryCount} ملف) وحساب SHA-256."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAcquiring = false,
+                        error = err.message ?: "تعذّر إنشاء حاوية الأدلة."
                     )
                 }
             }
@@ -531,7 +670,8 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                 chainVerification = verification,
                 findings = findings,
                 diskReport = cur.diskReport,
-                deepReport = cur.deepReport
+                deepReport = cur.deepReport,
+                fat32ForensicReport = cur.fat32ForensicReport
             )
             _uiState.update {
                 it.copy(

@@ -25,6 +25,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.forensics.Fat32ForensicEntry
+import com.example.data.forensics.SignatureHit
 import com.example.data.local.CaseEntity
 import com.example.data.local.CasePriority
 import com.example.data.local.CaseStatus
@@ -82,6 +84,12 @@ fun ToolsHubScreen(
     onLoadHexSlice: (Uri, Long, Int) -> Unit,
     onClearForensicsFeedback: () -> Unit,
     onRunCorrelation: () -> Unit = {},
+    onInspectFat32Entry: (Fat32ForensicEntry) -> Unit = {},
+    onInspectSignatureHit: (SignatureHit) -> Unit = {},
+    onExportExtractedFile: (Uri) -> Unit = {},
+    onClearInspectedFile: () -> Unit = {},
+    onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit = { _, _, _, _ -> },
+    onRegisterArchiveAsEvidence: (Uri) -> Unit = {},
     scopeState: ScopeUiState,
     cryptoState: CryptoUiState,
     gatewayIp: String,
@@ -196,6 +204,12 @@ fun ToolsHubScreen(
                     onLoadHexSlice = onLoadHexSlice,
                     onClearFeedback = onClearForensicsFeedback,
                     onRunCorrelation = onRunCorrelation,
+                    onInspectFat32Entry = onInspectFat32Entry,
+                    onInspectSignatureHit = onInspectSignatureHit,
+                    onExportExtractedFile = onExportExtractedFile,
+                    onClearInspectedFile = onClearInspectedFile,
+                    onCreateLogicalArchive = onCreateLogicalArchive,
+                    onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence,
                     modifier = Modifier.fillMaxSize()
                 )
             }
