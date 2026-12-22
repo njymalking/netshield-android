@@ -97,6 +97,7 @@ fun ForensicLabScreen(
     onExportExtractedFile: (Uri) -> Unit = {},
     onClearInspectedFile: () -> Unit = {},
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit = { _, _, _, _ -> },
+    onCollectDiagnosticSnapshot: (Uri, String) -> Unit = { _, _ -> },
     onRegisterArchiveAsEvidence: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -257,6 +258,8 @@ fun ForensicLabScreen(
                 isAcquiring = uiState.isAcquiring,
                 lastResult = uiState.lastAcquisition,
                 onCreateLogicalArchive = onCreateLogicalArchive,
+                onCollectDiagnosticSnapshot = onCollectDiagnosticSnapshot,
+                onAnalyzeArchiveUri = { uri -> onAnalyzeUri(uri, sectorSize) },
                 onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
             )
         } else if (activeSection == LabSection.ZIP) {

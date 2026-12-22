@@ -1039,4 +1039,126 @@ class NetShieldForensicsTest {
         )
         assertTrue(carvedDb.recoveryNote.contains("SQLite 3"))
     }
+
+    @Test
+    fun `diagnostic snapshot collector builds sealed zip compatible with zip evidence inspector`() {
+        val snapshot = com.example.data.network.NetworkSnapshot(
+            capturedAtMillis = 1_766_433_600_000L,
+            isConnected = true,
+            transportLabel = "Wi-Fi",
+            isVpnActive = false,
+            isValidated = true,
+            isCaptivePortal = false,
+            isMetered = false,
+            isPrivateDnsActive = true,
+            privateDnsServer = "dns.quad9.net",
+            interfaceName = "wlan0",
+            ipv4Address = "192.168.1.42",
+            ipv6Address = "fe80::1",
+            gatewayIp = "192.168.1.1",
+            dnsServers = listOf("192.168.1.1"),
+            mtu = 1500,
+            downstreamKbps = 50_000,
+            upstreamKbps = 15_000,
+            securityPatch = "2026-11-05",
+            securityScore = 88,
+            scoreSummary = "جيد",
+            deviceChecks = emptyList()
+        )
+        val scopeState = com.example.ui.state.ScopeUiState(
+            enforced = true,
+            allowedTargets = listOf("lab.example.com", "192.168.1.1")
+        )
+        val finding = FindingEntity(
+            id = "f-snap-1",
+            host = "192.168.1.1",
+            port = 80,
+            source = "http-check",
+            title = "HTTP بدون تشفير",
+            description = "ينصح بتفعيل HTTPS",
+            severity = "MEDIUM",
+            remediation = "تفعيل TLS",
+            status = "open",
+            priorityTier = "P2"
+        )
+        val scan = com.example.data.local.ScanRecord(
+            id = 1L,
+            timestamp = 1_766_433_500_000L,
+            type = "PING",
+            target = "192.168.1.1",
+            riskLevel = "LOW",
+            latencyMs = 12L,
+            summary = "متاح",
+            details = "ICMP/TCP ok"
+        )
+
+        val artifacts = com.example.data.forensics.DiagnosticSnapshotCollector.buildArtifacts(
+            nowUtc = "2026-12-22T20:00:00Z",
+            snapshot = snapshot,
+            scopeState = scopeState,
+            findings = listOf(finding),
+            scanHistory = listOf(scan),
+            caseCode = "CASE-2026-077",
+            examiner = "نجم الدين الشعبي"
+        )
+        val names = artifacts.map { it.first }
+        assertTrue(names.contains("summary_ar.txt"))
+        assertTrue(names.contains("device_info.json"))
+        assertTrue(names.contains("network_snapshot.json"))
+        assertTrue(names.contains("scope_allowlist.json"))
+        assertTrue(names.contains("findings_report.json"))
+        assertTrue(names.contains("scan_history.json"))
+
+        val map = artifacts.associate { it.first to String(it.second, Charsets.UTF_8) }
+        assertTrue(map.getValue("network_snapshot.json").contains("192.168.1.42"))
+        assertTrue(map.getValue("scope_allowlist.json").contains("lab.example.com"))
+        assertTrue(map.getValue("findings_report.json").contains("HTTP بدون تشفير"))
+        assertTrue(map.getValue("scan_history.json").contains("PING"))
+        assertTrue(map.getValue("summary_ar.txt").contains("CASE-2026-077"))
+
+        // Seal into a ZIP with manifest.json exactly as collectAndSaveZip does, and verify with ZipEvidenceInspector
+        fun sha256(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val filesJson = org.json.JSONArray()
+        val zipBytes = java.io.ByteArrayOutputStream().use { bos ->
+            java.util.zip.ZipOutputStream(bos).use { zos ->
+                for ((path, data) in artifacts) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(path))
+                    zos.write(data)
+                    zos.closeEntry()
+                    filesJson.put(org.json.JSONObject().apply {
+                        put("path", path)
+                        put("sizeBytes", data.size)
+                        put("lastModifiedUtc", "2026-12-22T20:00:00Z")
+                        put("sha256", sha256(data))
+                    })
+                }
+                val manifest = org.json.JSONObject().apply {
+                    put("schema", "netshield-logical-acquisition/1.0")
+                    put("source", "in-app-diagnostic-collector")
+                    put("createdAtUtc", "2026-12-22T20:00:00Z")
+                    put("caseCode", "CASE-2026-077")
+                    put("examiner", "نجم الدين الشعبي")
+                    put("fileCount", artifacts.size)
+                    put("files", filesJson)
+                    put("warnings", org.json.JSONArray())
+                }.toString(2)
+                zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                zos.write(manifest.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+            bos.toByteArray()
+        }
+
+        val inspected = com.example.data.forensics.ZipEvidenceInspector.inspectStream(
+            java.io.ByteArrayInputStream(zipBytes)
+        )
+        assertTrue(inspected.hasManifest)
+        assertEquals(artifacts.size, inspected.verifiedCount)
+        assertEquals(0, inspected.mismatchCount)
+        assertEquals(0, inspected.unlistedCount)
+        assertTrue(inspected.missingFromArchive.isEmpty())
+    }
 }
+

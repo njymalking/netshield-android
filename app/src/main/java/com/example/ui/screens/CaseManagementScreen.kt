@@ -20,6 +20,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
@@ -29,6 +32,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Unarchive
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -94,6 +98,7 @@ fun CaseManagementScreen(
     onOpenEvidenceForCase: (Long) -> Unit,
     onOpenCustodyForCase: (Long) -> Unit,
     onExportDossier: (Long, Boolean) -> Unit = { _, _ -> },
+    onExportCasePdf: (Long, Uri) -> Unit = { _, _ -> },
     onClearExportedDossier: () -> Unit = {},
     onClearFeedback: () -> Unit,
     modifier: Modifier = Modifier
@@ -105,6 +110,16 @@ fun CaseManagementScreen(
     var showCreateDialog by remember { mutableStateOf(false) }
     var editingCase by remember { mutableStateOf<CaseEntity?>(null) }
     var pendingDeleteCase by remember { mutableStateOf<CaseWithCounts?>(null) }
+    var pendingPdfCaseId by remember { mutableStateOf<Long?>(null) }
+    val savePdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { destUri ->
+        val cid = pendingPdfCaseId
+        pendingPdfCaseId = null
+        if (destUri != null && cid != null) {
+            onExportCasePdf(cid, destUri)
+        }
+    }
 
     LaunchedEffect(uiState.exportedDossier) {
         val payload = uiState.exportedDossier ?: return@LaunchedEffect
@@ -244,6 +259,11 @@ fun CaseManagementScreen(
                         onOpenEvidence = { onOpenEvidenceForCase(item.forensicCase.id) },
                         onOpenCustody = { onOpenCustodyForCase(item.forensicCase.id) },
                         onExportHtml = { onExportDossier(item.forensicCase.id, true) },
+                        onExportPdf = {
+                            pendingPdfCaseId = item.forensicCase.id
+                            val safeCode = item.forensicCase.caseCode.replace(Regex("""[^A-Za-z0-9._-]"""), "_")
+                            savePdfLauncher.launch("NetShield_${safeCode}.pdf")
+                        },
                         onEdit = { editingCase = item.forensicCase },
                         onToggleArchive = { onToggleArchive(item.forensicCase.id, !item.forensicCase.isArchived) },
                         onRequestDelete = { pendingDeleteCase = item }
@@ -356,6 +376,7 @@ private fun CaseCard(
     onOpenEvidence: () -> Unit,
     onOpenCustody: () -> Unit,
     onExportHtml: () -> Unit,
+    onExportPdf: () -> Unit,
     onEdit: () -> Unit,
     onToggleArchive: () -> Unit,
     onRequestDelete: () -> Unit
@@ -458,6 +479,12 @@ private fun CaseCard(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.fillMaxWidth()
                 ) {
+                    IconButton(
+                        onClick = onExportPdf,
+                        modifier = Modifier.testTag("export_case_pdf_button")
+                    ) {
+                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = "تصدير تقرير القضية PDF", tint = CyberAmber)
+                    }
                     IconButton(onClick = onExportHtml) {
                         Icon(Icons.Rounded.Description, contentDescription = "تصدير تقرير القضية HTML", tint = CyberEmerald)
                     }

@@ -82,6 +82,7 @@ fun ToolsHubScreen(
     onExportCustodyJson: (Long?) -> Unit,
     onClearExportedJson: () -> Unit,
     onExportCaseDossier: (Long, Boolean) -> Unit,
+    onExportCasePdf: (Long, Uri) -> Unit = { _, _ -> },
     onClearExportedDossier: () -> Unit,
     onAnalyzeDiskImage: (Uri, Int) -> Unit,
     onLoadHexSlice: (Uri, Long, Int) -> Unit,
@@ -95,6 +96,7 @@ fun ToolsHubScreen(
     onExportExtractedFile: (Uri) -> Unit = {},
     onClearInspectedFile: () -> Unit = {},
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit = { _, _, _, _ -> },
+    onCollectDiagnosticSnapshot: (Uri, String) -> Unit = { _, _ -> },
     onRegisterArchiveAsEvidence: (Uri) -> Unit = {},
     scopeState: ScopeUiState,
     cryptoState: CryptoUiState,
@@ -165,6 +167,7 @@ fun ToolsHubScreen(
                     onOpenEvidenceForCase = onOpenEvidenceForCase,
                     onOpenCustodyForCase = onOpenCustodyForCase,
                     onExportDossier = onExportCaseDossier,
+                    onExportCasePdf = onExportCasePdf,
                     onClearExportedDossier = onClearExportedDossier,
                     onClearFeedback = onClearForensicsFeedback,
                     modifier = Modifier.fillMaxSize()
@@ -218,6 +221,7 @@ fun ToolsHubScreen(
                     onExportExtractedFile = onExportExtractedFile,
                     onClearInspectedFile = onClearInspectedFile,
                     onCreateLogicalArchive = onCreateLogicalArchive,
+                    onCollectDiagnosticSnapshot = onCollectDiagnosticSnapshot,
                     onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence,
                     modifier = Modifier.fillMaxSize()
                 )

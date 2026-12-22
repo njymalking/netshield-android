@@ -5,12 +5,14 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.forensics.CasePdfExporter
 import com.example.data.forensics.CaseReportExporter
 import com.example.data.forensics.CorrelationReport
 import com.example.data.forensics.CustodyHeadSignature
 import com.example.data.forensics.CustodySigner
 import com.example.data.forensics.DeepFilesystemAnalyzer
 import com.example.data.forensics.DeepFilesystemReport
+import com.example.data.forensics.DiagnosticSnapshotCollector
 import com.example.data.forensics.DiskImageAnalysisReport
 import com.example.data.forensics.DiskImageAnalyzer
 import com.example.data.forensics.ExtractedFileAnalysis
@@ -22,6 +24,8 @@ import com.example.data.forensics.ForensicCorrelationEngine
 import com.example.data.forensics.HexDumpLine
 import com.example.data.forensics.LogicalAcquisitionEngine
 import com.example.data.forensics.LogicalArchiveResult
+import com.example.data.local.ScanRecord
+import com.example.data.network.NetworkSnapshot
 import com.example.data.forensics.ExFatForensicEntry
 import com.example.data.forensics.ExFatForensicExtractor
 import com.example.data.forensics.ExFatForensicReport
@@ -510,6 +514,104 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                     ),
                     error = null
                 )
+            }
+        }
+    }
+
+    fun exportCasePdf(caseId: Long, destUri: Uri) {
+        val ctx = getApplication<Application>().applicationContext
+        viewModelScope.launch {
+            val targetCase = allCases.value.firstOrNull { it.id == caseId }
+            if (targetCase == null) {
+                _uiState.update { it.copy(error = "القضية غير موجودة.") }
+                return@launch
+            }
+            val verification = repository.verifyCustodyChain()
+            val caseEvidence = evidenceList.value.filter { it.caseId == caseId }
+            val caseEvents = custodyEvents.value.filter { it.caseId == caseId }
+            val headSig = custodyEvents.value.maxByOrNull { it.sequence }?.let { latest ->
+                withContext(Dispatchers.IO) {
+                    CustodySigner.signChainHead(latest.eventHash, latest.sequence).getOrNull()
+                }
+            }
+            val cur = _uiState.value
+            val res = withContext(Dispatchers.IO) {
+                CasePdfExporter.exportToUri(
+                    context = ctx,
+                    destUri = destUri,
+                    forensicCase = targetCase,
+                    evidence = caseEvidence,
+                    custodyEvents = caseEvents,
+                    verification = verification,
+                    signature = headSig,
+                    diskReport = cur.diskReport,
+                    fat32Report = cur.fat32ForensicReport,
+                    exFatReport = cur.exFatForensicReport,
+                    ntfsRecoveryReport = cur.ntfsRecoveryReport,
+                    zipReport = cur.zipReport,
+                    correlationReport = cur.correlationReport
+                )
+            }
+            res.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        headSignature = headSig ?: it.headSignature,
+                        chainVerification = verification,
+                        message = "تم تصدير تقرير PDF الشامل للقضية ${targetCase.caseCode} بنجاح.",
+                        error = null
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(error = err.message ?: "تعذّر تصدير تقرير PDF.")
+                }
+            }
+        }
+    }
+
+    fun collectDiagnosticSnapshotZip(
+        destZipUri: Uri,
+        archiveFileName: String,
+        snapshot: NetworkSnapshot,
+        scopeState: ScopeUiState,
+        findings: List<FindingEntity>,
+        scanHistory: List<ScanRecord>
+    ) {
+        if (_uiState.value.isAcquiring) return
+        val ctx = getApplication<Application>().applicationContext
+        val selectedCase = _uiState.value.selectedCaseFilterId?.let { id ->
+            allCases.value.firstOrNull { it.id == id }
+        }
+        _uiState.update { it.copy(isAcquiring = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                DiagnosticSnapshotCollector.collectAndSaveZip(
+                    context = ctx,
+                    destZipUri = destZipUri,
+                    archiveFileName = archiveFileName,
+                    snapshot = snapshot,
+                    scopeState = scopeState,
+                    findings = findings,
+                    scanHistory = scanHistory,
+                    caseCode = selectedCase?.caseCode ?: "",
+                    examiner = selectedCase?.investigatorName ?: ""
+                )
+            }
+            res.onSuccess { result ->
+                _uiState.update {
+                    it.copy(
+                        isAcquiring = false,
+                        lastAcquisition = result,
+                        message = "تم جمع لقطة الشبكة والنطاق والجهاز (${result.fileName} — ${result.entryCount} ملف) وحساب SHA-256."
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isAcquiring = false,
+                        error = err.message ?: "تعذّر جمع لقطة البيانات."
+                    )
+                }
             }
         }
     }

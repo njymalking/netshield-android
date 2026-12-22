@@ -450,6 +450,7 @@ fun NetShieldApp(
                                     onExportCustodyJson = forensicsViewModel::exportCustodyJson,
                                     onClearExportedJson = forensicsViewModel::clearExportedJson,
                                     onExportCaseDossier = forensicsViewModel::exportCaseDossier,
+                                    onExportCasePdf = forensicsViewModel::exportCasePdf,
                                     onClearExportedDossier = forensicsViewModel::clearExportedDossier,
                                     onAnalyzeDiskImage = forensicsViewModel::analyzeDiskImage,
                                     onLoadHexSlice = forensicsViewModel::loadHexSlice,
@@ -463,6 +464,16 @@ fun NetShieldApp(
                                     onExportExtractedFile = forensicsViewModel::exportExtractedFile,
                                     onClearInspectedFile = forensicsViewModel::clearInspectedFile,
                                     onCreateLogicalArchive = forensicsViewModel::runLogicalAcquisition,
+                                    onCollectDiagnosticSnapshot = { destUri, fileName ->
+                                        forensicsViewModel.collectDiagnosticSnapshotZip(
+                                            destZipUri = destUri,
+                                            archiveFileName = fileName,
+                                            snapshot = snapshot,
+                                            scopeState = scopeState,
+                                            findings = findings,
+                                            scanHistory = history
+                                        )
+                                    },
                                     onRegisterArchiveAsEvidence = { uri ->
                                         forensicsViewModel.inspectPickedFile(uri)
                                         activeToolsTab = ToolsSubTab.EVIDENCE

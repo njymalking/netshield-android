@@ -80,13 +80,22 @@ fun LazyListScope.acquisitionSectionItems(
     isAcquiring: Boolean,
     lastResult: LogicalArchiveResult?,
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit,
+    onCollectDiagnosticSnapshot: (Uri, String) -> Unit = { _, _ -> },
+    onAnalyzeArchiveUri: (Uri) -> Unit = {},
     onRegisterArchiveAsEvidence: (Uri) -> Unit
 ) {
+    item {
+        DiagnosticSnapshotCard(
+            isAcquiring = isAcquiring,
+            onCollectDiagnosticSnapshot = onCollectDiagnosticSnapshot
+        )
+    }
     item {
         NativeSafAcquisitionCard(
             isAcquiring = isAcquiring,
             lastResult = lastResult,
             onCreateLogicalArchive = onCreateLogicalArchive,
+            onAnalyzeArchiveUri = onAnalyzeArchiveUri,
             onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
         )
     }
@@ -96,10 +105,87 @@ fun LazyListScope.acquisitionSectionItems(
 }
 
 @Composable
+private fun DiagnosticSnapshotCard(
+    isAcquiring: Boolean,
+    onCollectDiagnosticSnapshot: (Uri, String) -> Unit
+) {
+    var snapshotName by rememberSaveable { mutableStateOf("netshield_device_snapshot.zip") }
+    val saveSnapshotLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { destUri ->
+        if (destUri != null) {
+            val safeName = LogicalAcquisitionEngine.sanitizeOutputName(snapshotName, ".zip")
+            onCollectDiagnosticSnapshot(destUri, safeName)
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, CyberEmerald.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Archive, contentDescription = null, tint = CyberEmerald, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = "جمع لقطة الشبكة والنطاق والجهاز",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = CyberEmerald
+                    )
+                }
+                SeverityPill(text = "بيانات حية", severity = CheckSeverity.PASS)
+            }
+            Text(
+                text = "يجمع تلقائياً لقطة الشبكة الحالية (IP / Gateway / DNS / VPN)، النطاق المصرّح به، مواصفات الجهاز، الثغرات، وسجل الفحوصات في حاوية .zip موثّقة بـ manifest.json وبصمات SHA-256 جاهزة للتحليل في قسم التحري الجنائي.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                OutlinedTextField(
+                    value = snapshotName,
+                    onValueChange = { snapshotName = it },
+                    label = { Text("Snapshot Archive (.zip)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("snapshot_archive_name_input")
+                )
+            }
+            Button(
+                onClick = {
+                    val safeName = LogicalAcquisitionEngine.sanitizeOutputName(snapshotName, ".zip")
+                    saveSnapshotLauncher.launch(safeName)
+                },
+                enabled = !isAcquiring,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("collect_snapshot_zip_button")
+            ) {
+                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isAcquiring) "جاري جمع البيانات…" else "حفظ لقطة التحليل كحاوية أدلة (.zip)",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun NativeSafAcquisitionCard(
     isAcquiring: Boolean,
     lastResult: LogicalArchiveResult?,
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit,
+    onAnalyzeArchiveUri: (Uri) -> Unit,
     onRegisterArchiveAsEvidence: (Uri) -> Unit
 ) {
     val context = LocalContext.current
@@ -277,34 +363,47 @@ private fun NativeSafAcquisitionCard(
                         res.warnings.forEach { w ->
                             Text(w, style = MaterialTheme.typography.labelSmall, color = CyberAmber)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                            OutlinedButton(
-                                onClick = {
-                                    scope.launch {
-                                        clipboard.setClipEntry(android.content.ClipData.newPlainText("SHA-256", res.sha256SidecarText).let {
-                                            androidx.compose.ui.platform.ClipEntry(it)
-                                        })
-                                        Toast.makeText(context, "تم نسخ سطر SHA-256.", Toast.LENGTH_SHORT).show()
-                                    }
-                                },
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                            ) {
-                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("نسخ .sha256", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            clipboard.setClipEntry(android.content.ClipData.newPlainText("SHA-256", res.sha256SidecarText).let {
+                                                androidx.compose.ui.platform.ClipEntry(it)
+                                            })
+                                            Toast.makeText(context, "تم نسخ سطر SHA-256.", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("نسخ .sha256", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Button(
+                                    onClick = { onRegisterArchiveAsEvidence(Uri.parse(res.destUri)) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("acq_register_evidence_button")
+                                ) {
+                                    Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("تسجيل كدليل", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
                             }
-                            Button(
-                                onClick = { onRegisterArchiveAsEvidence(Uri.parse(res.destUri)) },
+                            OutlinedButton(
+                                onClick = { onAnalyzeArchiveUri(Uri.parse(res.destUri)) },
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .fillMaxWidth()
                                     .height(48.dp)
-                                    .testTag("acq_register_evidence_button")
+                                    .testTag("acq_analyze_zip_now_button")
                             ) {
-                                Icon(Icons.Rounded.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("تسجيل كدليل", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("فتح وتحليل محتويات الحاوية الآن", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
