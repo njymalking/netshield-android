@@ -62,7 +62,7 @@ import java.util.Locale
 enum class Fat32EntryFilter(val labelAr: String) {
     ALL("الكل"),
     ACTIVE("نشطة"),
-    DELETED("محذوفة (0xE5)"),
+    DELETED("محذوفة"),
     ANOMALIES("شذوذ زمني")
 }
 
@@ -76,28 +76,18 @@ fun LazyListScope.fat32ForensicItems(
     if (report == null || report.volumes.isEmpty()) return
 
     item {
+        Text(
+            text = "ملفات FAT32",
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = CyberCyan
+        )
+    }
+
+    item {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             ForensicStatCard("نشطة", "${report.totalActive}", CyberEmerald, Modifier.weight(1f))
             ForensicStatCard("محذوفة", "${report.totalDeleted}", CyberCrimson, Modifier.weight(1f))
             ForensicStatCard("شذوذ زمني", "${report.totalAnomalies}", CyberAmber, Modifier.weight(1f))
-        }
-    }
-
-    item {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-        ) {
-            Fat32EntryFilter.entries.forEach { f ->
-                FilterChip(
-                    selected = activeFilter == f,
-                    onClick = { onSelectFilter(f) },
-                    label = { Text(f.labelAr) },
-                    modifier = Modifier.testTag("fat32_filter_${f.name.lowercase()}")
-                )
-            }
         }
     }
 

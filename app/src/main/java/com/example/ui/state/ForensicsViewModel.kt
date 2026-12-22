@@ -22,7 +22,16 @@ import com.example.data.forensics.ForensicCorrelationEngine
 import com.example.data.forensics.HexDumpLine
 import com.example.data.forensics.LogicalAcquisitionEngine
 import com.example.data.forensics.LogicalArchiveResult
+import com.example.data.forensics.ExFatForensicEntry
+import com.example.data.forensics.ExFatForensicExtractor
+import com.example.data.forensics.ExFatForensicReport
+import com.example.data.forensics.NtfsForensicExtractor
+import com.example.data.forensics.NtfsRecoverableEntry
+import com.example.data.forensics.NtfsRecoveryReport
 import com.example.data.forensics.SignatureHit
+import com.example.data.forensics.ZipContainerReport
+import com.example.data.forensics.ZipEvidenceEntry
+import com.example.data.forensics.ZipEvidenceInspector
 import com.example.data.local.FindingEntity
 import com.example.data.local.CaseEntity
 import com.example.data.local.CasePriority
@@ -63,6 +72,9 @@ data class ForensicsUiState(
     val diskReport: DiskImageAnalysisReport? = null,
     val deepReport: DeepFilesystemReport? = null,
     val fat32ForensicReport: Fat32ForensicReport? = null,
+    val exFatForensicReport: ExFatForensicReport? = null,
+    val ntfsRecoveryReport: NtfsRecoveryReport? = null,
+    val zipReport: ZipContainerReport? = null,
     val inspectedFile: ExtractedFileAnalysis? = null,
     val lastAcquisition: LogicalArchiveResult? = null,
     val correlationReport: CorrelationReport? = null,
@@ -82,6 +94,9 @@ private data class ImageAnalysisBundle(
     val report: DiskImageAnalysisReport,
     val deep: DeepFilesystemReport,
     val fat32: Fat32ForensicReport,
+    val exfat: ExFatForensicReport,
+    val ntfsRecovery: NtfsRecoveryReport,
+    val zip: ZipContainerReport?,
     val hex: List<HexDumpLine>
 )
 
@@ -512,15 +527,31 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
             val outcome = withContext(Dispatchers.IO) {
                 DiskImageAnalyzer.openSeekableReader(ctx, uri).map { reader ->
                     reader.use {
+                        val isZip = ZipEvidenceInspector.looksLikeZip(it)
                         val report = DiskImageAnalyzer.analyze(it, sectorSize)
                         val deep = DeepFilesystemAnalyzer.analyzeFilesystems(it, report)
                         val fat32 = Fat32ForensicExtractor.scanAllFat32(it, report)
+                        val exfat = ExFatForensicExtractor.scanAllExFat(it, report)
+                        val ntfsRec = NtfsForensicExtractor.scanAllNtfs(it, report)
+                        val zip = if (isZip) ZipEvidenceInspector.inspectUri(ctx, uri).getOrNull() else null
                         val hex = DiskImageAnalyzer.readHexDump(it, 0L, 256)
-                        ImageAnalysisBundle(report, deep, fat32, hex)
+                        ImageAnalysisBundle(report, deep, fat32, exfat, ntfsRec, zip, hex)
                     }
                 }
             }
             outcome.onSuccess { bundle ->
+                val totalActive = bundle.fat32.totalActive + bundle.exfat.totalActive + bundle.ntfsRecovery.totalActive
+                val totalDeleted = bundle.fat32.totalDeleted + bundle.exfat.totalDeleted + bundle.ntfsRecovery.totalDeleted
+                val summaryMsg = if (bundle.zip != null) {
+                    val z = bundle.zip
+                    if (z.hasManifest) {
+                        "تم فحص حاوية ZIP: ${z.entries.size} ملف • مطابق: ${z.verifiedCount} • تباين: ${z.mismatchCount} • مفقود: ${z.missingFromArchive.size}."
+                    } else {
+                        "تم فحص أرشيف ZIP: ${z.entries.size} ملف (بدون manifest.json)."
+                    }
+                } else {
+                    "اكتمل التحليل: ${bundle.report.detectedScheme} • نشط: $totalActive • محذوف: $totalDeleted • تواقيع: ${bundle.report.signatureHits.size}."
+                }
                 _uiState.update {
                     it.copy(
                         isAnalyzingImage = false,
@@ -528,9 +559,12 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                         diskReport = bundle.report,
                         deepReport = bundle.deep,
                         fat32ForensicReport = bundle.fat32,
+                        exFatForensicReport = bundle.exfat,
+                        ntfsRecoveryReport = bundle.ntfsRecovery,
+                        zipReport = bundle.zip,
                         inspectedFile = null,
                         hexLines = bundle.hex,
-                        message = "اكتمل التحليل: ${bundle.report.detectedScheme} • نشط: ${bundle.fat32.totalActive} • محذوف: ${bundle.fat32.totalDeleted} • تواقيع: ${bundle.report.signatureHits.size}."
+                        message = summaryMsg
                     )
                 }
             }.onFailure { err ->
@@ -540,6 +574,99 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                         error = err.message ?: "تعذّر تحليل الصورة المختارة."
                     )
                 }
+            }
+        }
+    }
+
+    fun inspectExFatEntry(entry: ExFatForensicEntry) {
+        val uriStr = _uiState.value.activeImageUri ?: return
+        if (_uiState.value.isExtractingFile) return
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update { it.copy(isExtractingFile = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                DiskImageAnalyzer.openSeekableReader(ctx, Uri.parse(uriStr)).map { reader ->
+                    reader.use {
+                        val extracted = ExFatForensicExtractor.extractEntryBytes(it, entry)
+                        ExtractedFileAnalyzer.analyze(
+                            fileName = entry.displayName.substringAfterLast('/'),
+                            sourceLabel = if (entry.isDeleted) "exFAT محذوف (0x05) • Cluster #${entry.firstCluster}" else "exFAT • Cluster #${entry.firstCluster}",
+                            bytes = extracted.bytes,
+                            isDeletedOrCarved = entry.isDeleted,
+                            recoveryNote = extracted.recoveryNote,
+                            createdUtc = entry.createdUtc,
+                            modifiedUtc = entry.modifiedUtc,
+                            accessedDateUtc = entry.accessedUtc
+                        )
+                    }
+                }
+            }
+            res.onSuccess { analysis ->
+                _uiState.update { it.copy(isExtractingFile = false, inspectedFile = analysis) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExtractingFile = false, error = err.message ?: "تعذّر استخراج ملف exFAT.") }
+            }
+        }
+    }
+
+    fun inspectNtfsEntry(entry: NtfsRecoverableEntry) {
+        val uriStr = _uiState.value.activeImageUri ?: return
+        if (_uiState.value.isExtractingFile) return
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update { it.copy(isExtractingFile = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                DiskImageAnalyzer.openSeekableReader(ctx, Uri.parse(uriStr)).map { reader ->
+                    reader.use {
+                        val extracted = NtfsForensicExtractor.extractEntryBytes(it, entry)
+                        ExtractedFileAnalyzer.analyze(
+                            fileName = entry.fileName,
+                            sourceLabel = if (entry.isDeleted) "NTFS محذوف • MFT #${entry.mftRecordNumber}" else "NTFS • MFT #${entry.mftRecordNumber}",
+                            bytes = extracted.bytes,
+                            isDeletedOrCarved = entry.isDeleted,
+                            recoveryNote = extracted.recoveryNote,
+                            createdUtc = entry.siCreatedUtc ?: entry.fnCreatedUtc,
+                            modifiedUtc = entry.siModifiedUtc ?: entry.fnModifiedUtc
+                        )
+                    }
+                }
+            }
+            res.onSuccess { analysis ->
+                _uiState.update { it.copy(isExtractingFile = false, inspectedFile = analysis) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExtractingFile = false, error = err.message ?: "تعذّر استخراج ملف NTFS.") }
+            }
+        }
+    }
+
+    fun inspectZipEntry(entry: ZipEvidenceEntry) {
+        val uriStr = _uiState.value.activeImageUri ?: return
+        if (_uiState.value.isExtractingFile) return
+        val ctx = getApplication<Application>().applicationContext
+        _uiState.update { it.copy(isExtractingFile = true, error = null) }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                ZipEvidenceInspector.extractEntryBytesUri(ctx, Uri.parse(uriStr), entry.rawName).map { (bytes, note) ->
+                    val statusNote = when (entry.integrity) {
+                        com.example.data.forensics.ZipEntryIntegrity.VERIFIED -> "$note (بصمة SHA-256 مطابقة لـ manifest.json)"
+                        com.example.data.forensics.ZipEntryIntegrity.MISMATCH -> "تحذير: بصمة SHA-256 لا تطابق manifest.json! $note"
+                        com.example.data.forensics.ZipEntryIntegrity.UNLISTED -> "ملف غير مدرج في manifest.json — $note"
+                        com.example.data.forensics.ZipEntryIntegrity.NO_MANIFEST -> note
+                    }
+                    ExtractedFileAnalyzer.analyze(
+                        fileName = entry.displayPath.substringAfterLast('/'),
+                        sourceLabel = "ZIP • ${entry.displayPath}",
+                        bytes = bytes,
+                        isDeletedOrCarved = entry.integrity == com.example.data.forensics.ZipEntryIntegrity.MISMATCH,
+                        recoveryNote = statusNote,
+                        modifiedUtc = entry.lastModifiedUtc
+                    )
+                }
+            }
+            res.onSuccess { analysis ->
+                _uiState.update { it.copy(isExtractingFile = false, inspectedFile = analysis) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(isExtractingFile = false, error = err.message ?: "تعذّر استخراج الملف من حاوية ZIP.") }
             }
         }
     }
@@ -671,7 +798,10 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                 findings = findings,
                 diskReport = cur.diskReport,
                 deepReport = cur.deepReport,
-                fat32ForensicReport = cur.fat32ForensicReport
+                fat32ForensicReport = cur.fat32ForensicReport,
+                exFatForensicReport = cur.exFatForensicReport,
+                ntfsRecoveryReport = cur.ntfsRecoveryReport,
+                zipReport = cur.zipReport
             )
             _uiState.update {
                 it.copy(

@@ -41,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -55,9 +56,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.forensics.DiskImageAnalysisReport
+import com.example.data.forensics.ExFatForensicEntry
 import com.example.data.forensics.Fat32ForensicEntry
 import com.example.data.forensics.HexDumpLine
+import com.example.data.forensics.NtfsRecoverableEntry
 import com.example.data.forensics.SignatureHit
+import com.example.data.forensics.ZipEvidenceEntry
 import com.example.data.network.CheckSeverity
 import com.example.ui.components.MonoValueText
 import com.example.ui.components.SeverityPill
@@ -70,8 +74,9 @@ import java.util.Locale
 
 private enum class LabSection(val labelAr: String) {
     ACQUIRE("الاستحواذ"),
+    ZIP("حاوية ZIP"),
     PARTITIONS("الأقسام والأنظمة"),
-    DEEP("FAT32/NTFS"),
+    DEEP("الملفات والمحذوفات"),
     SIGNATURES("التواقيع المرشحة"),
     HEX("عارض Hex"),
     CORRELATION("الارتباط")
@@ -85,6 +90,9 @@ fun ForensicLabScreen(
     onClearFeedback: () -> Unit,
     onRunCorrelation: () -> Unit = {},
     onInspectFat32Entry: (Fat32ForensicEntry) -> Unit = {},
+    onInspectExFatEntry: (ExFatForensicEntry) -> Unit = {},
+    onInspectNtfsEntry: (NtfsRecoverableEntry) -> Unit = {},
+    onInspectZipEntry: (ZipEvidenceEntry) -> Unit = {},
     onInspectSignatureHit: (SignatureHit) -> Unit = {},
     onExportExtractedFile: (Uri) -> Unit = {},
     onClearInspectedFile: () -> Unit = {},
@@ -95,7 +103,16 @@ fun ForensicLabScreen(
     var sectorSize by rememberSaveable { mutableIntStateOf(512) }
     var activeSection by rememberSaveable { mutableStateOf(LabSection.PARTITIONS) }
     var fat32Filter by rememberSaveable { mutableStateOf(Fat32EntryFilter.ALL) }
+    var zipFilter by rememberSaveable { mutableStateOf(ZipEntryFilter.ALL) }
     var hexOffsetInput by rememberSaveable { mutableStateOf("0") }
+
+    LaunchedEffect(uiState.activeImageUri, uiState.zipReport) {
+        if (uiState.zipReport != null) {
+            activeSection = LabSection.ZIP
+        } else if (activeSection == LabSection.ZIP && uiState.diskReport != null) {
+            activeSection = LabSection.PARTITIONS
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -177,8 +194,12 @@ fun ForensicLabScreen(
 
         item {
             val deepCount = (uiState.fat32ForensicReport?.volumes?.sumOf { it.entries.size } ?: 0) +
-                (uiState.deepReport?.ntfsStreams?.sumOf { it.timeline.size } ?: 0)
-            val hasDeepData = uiState.fat32ForensicReport != null || uiState.deepReport != null
+                (uiState.exFatForensicReport?.volumes?.sumOf { it.entries.size } ?: 0) +
+                (uiState.ntfsRecoveryReport?.volumes?.sumOf { it.entries.size } ?: 0)
+            val hasDeepData = (uiState.fat32ForensicReport?.volumes?.isNotEmpty() == true) ||
+                (uiState.exFatForensicReport?.volumes?.isNotEmpty() == true) ||
+                (uiState.ntfsRecoveryReport?.volumes?.isNotEmpty() == true) ||
+                (uiState.deepReport != null)
             val correlationCount = uiState.correlationReport?.alerts?.size
 
             Row(
@@ -190,6 +211,9 @@ fun ForensicLabScreen(
                 LabSection.entries.forEach { sec ->
                     val label = when (sec) {
                         LabSection.ACQUIRE -> sec.labelAr
+                        LabSection.ZIP -> uiState.zipReport?.let {
+                            "${sec.labelAr} (${it.entries.size})"
+                        } ?: sec.labelAr
                         LabSection.PARTITIONS -> if (report != null) {
                             "${sec.labelAr} (${report.partitions.size + report.filesystems.size})"
                         } else {
@@ -235,13 +259,43 @@ fun ForensicLabScreen(
                 onCreateLogicalArchive = onCreateLogicalArchive,
                 onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
             )
+        } else if (activeSection == LabSection.ZIP) {
+            zipContainerSectionItems(
+                report = uiState.zipReport,
+                activeFilter = zipFilter,
+                isExtracting = uiState.isExtractingFile,
+                onSelectFilter = { zipFilter = it },
+                onInspectEntry = onInspectZipEntry
+            )
         } else if (activeSection == LabSection.CORRELATION) {
             correlationSectionItems(
                 report = uiState.correlationReport,
                 onRunCorrelation = onRunCorrelation
             )
         } else if (activeSection == LabSection.DEEP) {
-            if (uiState.fat32ForensicReport?.volumes?.isNotEmpty() == true) {
+            val hasFat = uiState.fat32ForensicReport?.volumes?.isNotEmpty() == true
+            val hasExFat = uiState.exFatForensicReport?.volumes?.isNotEmpty() == true
+            val hasNtfsRec = uiState.ntfsRecoveryReport?.volumes?.isNotEmpty() == true
+            if (hasFat || hasExFat || hasNtfsRec) {
+                item {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                    ) {
+                        Fat32EntryFilter.entries.forEach { f ->
+                            FilterChip(
+                                selected = fat32Filter == f,
+                                onClick = { fat32Filter = f },
+                                label = { Text(f.labelAr) },
+                                modifier = Modifier.testTag("fs_filter_${f.name.lowercase()}")
+                            )
+                        }
+                    }
+                }
+            }
+            if (hasFat) {
                 fat32ForensicItems(
                     report = uiState.fat32ForensicReport,
                     activeFilter = fat32Filter,
@@ -250,7 +304,23 @@ fun ForensicLabScreen(
                     onInspectEntry = onInspectFat32Entry
                 )
             }
-            if (uiState.deepReport?.ntfsStreams?.isNotEmpty() == true || uiState.fat32ForensicReport?.volumes?.isEmpty() != false) {
+            if (hasExFat) {
+                exFatForensicItems(
+                    report = uiState.exFatForensicReport,
+                    activeFilter = fat32Filter,
+                    isExtracting = uiState.isExtractingFile,
+                    onInspectEntry = onInspectExFatEntry
+                )
+            }
+            if (hasNtfsRec) {
+                ntfsRecoveryItems(
+                    report = uiState.ntfsRecoveryReport,
+                    activeFilter = fat32Filter,
+                    isExtracting = uiState.isExtractingFile,
+                    onInspectEntry = onInspectNtfsEntry
+                )
+            }
+            if (uiState.deepReport?.ntfsStreams?.isNotEmpty() == true || (!hasFat && !hasExFat && !hasNtfsRec)) {
                 deepFilesystemItems(deepReport = uiState.deepReport)
             }
         } else if (report == null) {
@@ -486,7 +556,7 @@ fun ForensicLabScreen(
                     }
                 }
 
-                LabSection.ACQUIRE, LabSection.DEEP, LabSection.CORRELATION -> Unit
+                LabSection.ACQUIRE, LabSection.ZIP, LabSection.DEEP, LabSection.CORRELATION -> Unit
             }
         }
 

@@ -430,7 +430,7 @@ private fun TermuxAcquisitionCard() {
                     ) {
                         Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = CyberAmber, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "يتطلب قراءة /dev/block/* صلاحية Root/NetHunter. قسم userdata في Android 10+ مشفّر بـ FBE. لا تكتب ملف الصورة على نفس الوسيط المراد نسخه.",
+                            text = "يتطلب قراءة /dev/block/* صلاحية Root حقيقية للنواة (بيئة NetHunter Rootless/proot لا تُتيح الوصول إلى /dev/block/*). قسم userdata في Android 10+ مشفّر بـ FBE. لا تكتب ملف الصورة على نفس الوسيط المراد نسخه.",
                             style = MaterialTheme.typography.labelSmall,
                             color = CyberAmber
                         )
@@ -504,7 +504,7 @@ private fun TermuxAcquisitionCard() {
                 ) {
                     MonoValueText(
                         text = script,
-                        maxLines = 24,
+                        maxLines = 40,
                         color = CyberEmerald,
                         modifier = Modifier
                             .fillMaxWidth()

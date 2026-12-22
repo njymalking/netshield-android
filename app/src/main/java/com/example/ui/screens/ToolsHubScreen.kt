@@ -25,8 +25,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.forensics.ExFatForensicEntry
 import com.example.data.forensics.Fat32ForensicEntry
+import com.example.data.forensics.NtfsRecoverableEntry
 import com.example.data.forensics.SignatureHit
+import com.example.data.forensics.ZipEvidenceEntry
 import com.example.data.local.CaseEntity
 import com.example.data.local.CasePriority
 import com.example.data.local.CaseStatus
@@ -85,6 +88,9 @@ fun ToolsHubScreen(
     onClearForensicsFeedback: () -> Unit,
     onRunCorrelation: () -> Unit = {},
     onInspectFat32Entry: (Fat32ForensicEntry) -> Unit = {},
+    onInspectExFatEntry: (ExFatForensicEntry) -> Unit = {},
+    onInspectNtfsEntry: (NtfsRecoverableEntry) -> Unit = {},
+    onInspectZipEntry: (ZipEvidenceEntry) -> Unit = {},
     onInspectSignatureHit: (SignatureHit) -> Unit = {},
     onExportExtractedFile: (Uri) -> Unit = {},
     onClearInspectedFile: () -> Unit = {},
@@ -205,6 +211,9 @@ fun ToolsHubScreen(
                     onClearFeedback = onClearForensicsFeedback,
                     onRunCorrelation = onRunCorrelation,
                     onInspectFat32Entry = onInspectFat32Entry,
+                    onInspectExFatEntry = onInspectExFatEntry,
+                    onInspectNtfsEntry = onInspectNtfsEntry,
+                    onInspectZipEntry = onInspectZipEntry,
                     onInspectSignatureHit = onInspectSignatureHit,
                     onExportExtractedFile = onExportExtractedFile,
                     onClearInspectedFile = onClearInspectedFile,

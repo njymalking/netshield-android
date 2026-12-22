@@ -48,7 +48,10 @@ object ForensicCorrelationEngine {
         findings: List<FindingEntity>,
         diskReport: DiskImageAnalysisReport?,
         deepReport: DeepFilesystemReport?,
-        fat32ForensicReport: Fat32ForensicReport? = null
+        fat32ForensicReport: Fat32ForensicReport? = null,
+        exFatForensicReport: ExFatForensicReport? = null,
+        ntfsRecoveryReport: NtfsRecoveryReport? = null,
+        zipReport: ZipContainerReport? = null
     ): CorrelationReport {
         val alerts = mutableListOf<CorrelationAlert>()
 
@@ -195,6 +198,98 @@ object ForensicCorrelationEngine {
                         sourceModules = "FAT32 Metadata",
                         detail = "تاريخ التعديل أقدم من تاريخ الإنشاء في: $sampleNames (قد ينتج عن نسخ الملف أو تعديل الزمن).",
                         recommendation = "قارن بيانات الملف ومحتواه مع السجلات الأخرى."
+                    )
+                )
+            }
+        }
+
+        // 5c. exFAT deleted entries & MAC anomalies
+        exFatForensicReport?.let { exfat ->
+            if (exfat.totalDeleted > 0) {
+                val sample = exfat.volumes.flatMap { it.entries }.filter { it.isDeleted }
+                    .take(3).joinToString(", ") { it.displayName }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "exfat:deleted",
+                        title = "ملفات محذوفة مكتشفة في exFAT (${exfat.totalDeleted})",
+                        severity = CorrelationSeverity.MEDIUM,
+                        sourceModules = "exFAT Forensics",
+                        detail = "أمثلة: $sample. يمكن محاولة الاسترداد من تبويب الملفات والمحذوفات.",
+                        recommendation = "استخرج الملفات المحذوفة للقراءة فقط ووثق بصمتها فوراً."
+                    )
+                )
+            }
+            if (exfat.totalAnomalies > 0) {
+                val sample = exfat.volumes.flatMap { it.entries }.filter { it.timestampAnomaly }
+                    .take(3).joinToString(", ") { it.displayName }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "exfat:mac_anomaly",
+                        title = "شذوذ زمني MAC في exFAT (${exfat.totalAnomalies})",
+                        severity = CorrelationSeverity.HIGH,
+                        sourceModules = "exFAT Metadata",
+                        detail = "تاريخ التعديل أقدم من الإنشاء في: $sample.",
+                        recommendation = "قارن بيانات الملف مع السجلات الأخرى قبل الجزم بأي تلاعب."
+                    )
+                )
+            }
+        }
+
+        // 5d. NTFS recoverable deleted MFT entries
+        ntfsRecoveryReport?.let { ntfs ->
+            if (ntfs.totalDeleted > 0) {
+                val sample = ntfs.volumes.flatMap { it.entries }.filter { it.isDeleted }
+                    .take(3).joinToString(", ") { "${it.fileName} (#${it.mftRecordNumber})" }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "ntfs:deleted",
+                        title = "ملفات محذوفة قابلة للاسترداد في NTFS (${ntfs.totalDeleted})",
+                        severity = CorrelationSeverity.MEDIUM,
+                        sourceModules = "NTFS MFT Recovery",
+                        detail = "أمثلة: $sample. الملفات المقيمة (Resident) تُسترد كاملة من داخل MFT.",
+                        recommendation = "افحص السجلات المحذوفة من تبويب الملفات والمحذوفات واحفظ نسخة موثّقة."
+                    )
+                )
+            }
+        }
+
+        // 5e. Logical ZIP evidence container manifest integrity violations
+        zipReport?.let { zip ->
+            if (zip.mismatchCount > 0) {
+                val sample = zip.entries.filter { it.integrity == ZipEntryIntegrity.MISMATCH }
+                    .take(3).joinToString(", ") { it.displayPath }
+                alerts.add(
+                    CorrelationAlert(
+                        id = "zip:mismatch",
+                        title = "تباين SHA-256 داخل حاوية ZIP (${zip.mismatchCount} ملف)",
+                        severity = CorrelationSeverity.CRITICAL,
+                        sourceModules = "ZIP Container + Manifest",
+                        detail = "ملفات لا تطابق بصمتها المرجعية في manifest.json: $sample.",
+                        recommendation = "اعزل الحاوية فوراً ولا تعتمد الملفات المعدّلة دون مقارنة بالأصل."
+                    )
+                )
+            }
+            if (zip.missingFromArchive.isNotEmpty()) {
+                alerts.add(
+                    CorrelationAlert(
+                        id = "zip:missing",
+                        title = "ملفات مفقودة من حاوية ZIP (${zip.missingFromArchive.size})",
+                        severity = CorrelationSeverity.HIGH,
+                        sourceModules = "ZIP Container + Manifest",
+                        detail = "مدرجة في manifest.json وغير موجودة داخل الأرشيف: ${zip.missingFromArchive.take(3).joinToString(", ")}.",
+                        recommendation = "راجع سلامة النقل وأعد الاستحواذ من المصدر الأصلي عند التوفر."
+                    )
+                )
+            }
+            if (zip.unlistedCount > 0) {
+                alerts.add(
+                    CorrelationAlert(
+                        id = "zip:unlisted",
+                        title = "ملفات غير مدرجة في manifest.json (${zip.unlistedCount})",
+                        severity = CorrelationSeverity.MEDIUM,
+                        sourceModules = "ZIP Container + Manifest",
+                        detail = "عُثر داخل الأرشيف على ملفات لم تُسجَّل عند الاستحواذ الأصلي.",
+                        recommendation = "افحص الملفات المضافة وتحقّق من مصدرها وتاريخ تعديلها."
                     )
                 )
             }

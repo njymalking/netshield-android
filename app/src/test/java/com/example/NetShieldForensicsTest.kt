@@ -720,6 +720,8 @@ class NetShieldForensicsTest {
             "/storage/emulated/0/My Folder",
             "phone_backup"
         ).getOrThrow()
+        assertTrue(logical.startsWith("#!/usr/bin/env bash"))
+        assertFalse(logical.contains("set -euo pipefail"))
         assertTrue(logical.contains("tar -czf"))
         assertTrue(logical.contains("sha256sum"))
         assertTrue(logical.contains("'/storage/emulated/0/My Folder'"))
@@ -733,17 +735,18 @@ class NetShieldForensicsTest {
             ).isFailure
         )
 
-        // Physical accepts /dev/block/* and includes confirmation + SHA-256 + read-only dd
+        // Physical accepts /dev/block/* and includes root/existence checks + confirmation + SHA-256 + read-only dd
         val physical = LogicalAcquisitionEngine.buildTermuxScript(
             AcquisitionTargetType.PHYSICAL_DEVICE,
             "/dev/block/mmcblk1",
             "sd_card.img"
         ).getOrThrow()
+        assertTrue(physical.contains("id -u"))
         assertTrue(physical.contains("dd if=\"\$SRC\" of=\"\$OUT_PATH\" bs=4M conv=sync,noerror"))
         assertTrue(physical.contains("Confirm READ-ONLY dd"))
         assertTrue(physical.contains("sha256sum"))
 
-        // FAT32 lab script clamps volume label and creates clean image
+        // FAT32 lab script clamps volume label, supports pkg & apt-get, and creates clean image
         val lab = LogicalAcquisitionEngine.buildTermuxScript(
             AcquisitionTargetType.FAT32_LAB,
             "",
@@ -751,8 +754,289 @@ class NetShieldForensicsTest {
             fat32SizeMb = 64,
             volumeLabel = "my lab!@#"
         ).getOrThrow()
+        assertTrue(lab.contains("command -v apt-get"))
         assertTrue(lab.contains("mkfs.vfat -F 32 -n 'MYLAB'"))
         assertTrue(lab.contains("mcopy -i"))
         assertTrue(lab.contains("sha256sum"))
+    }
+
+    // ── ZipEvidenceInspector Tests ──
+
+    @Test
+    fun `zip evidence inspector verifies manifest hashes, flags tampered unlisted and missing files, and extracts safely`() {
+        fun sha256(bytes: ByteArray): String = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(bytes).joinToString("") { "%02x".format(it) }
+
+        val okBytes = "%PDF-1.7\nSecret report\n%%EOF".toByteArray(Charsets.US_ASCII)
+        val origTamperedBytes = "original".toByteArray(Charsets.US_ASCII)
+        val actualTamperedBytes = "TAMPERED!".toByteArray(Charsets.US_ASCII)
+        val unlistedBytes = "sneaky extra file".toByteArray(Charsets.US_ASCII)
+
+        val manifestJson = """
+            {
+              "schema": "netshield-logical-acquisition/1.0",
+              "createdAtUtc": "2026-12-22T20:00:00Z",
+              "caseCode": "CASE-2026-001",
+              "examiner": "Najm",
+              "fileCount": 3,
+              "files": [
+                {"path":"docs/notes.txt","sizeBytes":${okBytes.size},"lastModifiedUtc":"2026-12-22T19:00:00Z","sha256":"${sha256(okBytes)}"},
+                {"path":"data/config.ini","sizeBytes":${origTamperedBytes.size},"lastModifiedUtc":"2026-12-22T19:00:00Z","sha256":"${sha256(origTamperedBytes)}"},
+                {"path":"missing.log","sizeBytes":10,"lastModifiedUtc":"2026-12-22T19:00:00Z","sha256":"${"c".repeat(64)}"}
+              ],
+              "warnings": []
+            }
+        """.trimIndent()
+
+        val zipBytes = java.io.ByteArrayOutputStream().use { bos ->
+            java.util.zip.ZipOutputStream(bos).use { zos ->
+                fun put(name: String, data: ByteArray) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+                put("docs/notes.txt", okBytes)
+                put("data/config.ini", actualTamperedBytes)
+                put("extra/unlisted.bin", unlistedBytes)
+                put("manifest.json", manifestJson.toByteArray(Charsets.UTF_8))
+            }
+            bos.toByteArray()
+        }
+
+        assertTrue(com.example.data.forensics.ZipEvidenceInspector.looksLikeZip(ByteArrayEvidenceReader(zipBytes)))
+        val report = com.example.data.forensics.ZipEvidenceInspector.inspectStream(java.io.ByteArrayInputStream(zipBytes))
+        assertTrue(report.hasManifest)
+        assertEquals("CASE-2026-001", report.manifestMeta?.caseCode)
+        assertEquals(3, report.entries.size)
+        assertEquals(1, report.verifiedCount)
+        assertEquals(1, report.mismatchCount)
+        assertEquals(1, report.unlistedCount)
+        assertEquals(listOf("missing.log"), report.missingFromArchive)
+
+        val (extracted, _) = com.example.data.forensics.ZipEvidenceInspector.extractEntryBytes(
+            java.io.ByteArrayInputStream(zipBytes),
+            "docs/notes.txt"
+        )
+        val analysis = ExtractedFileAnalyzer.analyze("notes.txt", "ZIP • docs/notes.txt", extracted, false, "ok")
+        assertEquals("PDF", analysis.detectedMagic)
+        assertTrue(analysis.extensionMismatch)
+        assertEquals(sha256(okBytes), analysis.sha256)
+    }
+
+    // ── exFAT, NTFS Recovery, Enhanced Carving & Correlation Tests ──
+
+    @Test
+    fun `exfat extractor detects boot sector, recovers active and deleted files, and correlates anomalies`() {
+        val bps = 512
+        val fatOffSec = 2
+        val heapOffSec = 4
+        val clusterCount = 16
+        val image = ByteArray((heapOffSec + clusterCount) * bps)
+        val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        // exFAT Boot Sector
+        "EXFAT   ".toByteArray(Charsets.US_ASCII).copyInto(image, 3)
+        bb.putLong(72, (heapOffSec + clusterCount).toLong())
+        bb.putInt(80, fatOffSec)
+        bb.putInt(84, 2)
+        bb.putInt(88, heapOffSec)
+        bb.putInt(92, clusterCount)
+        bb.putInt(96, 2) // Root cluster = 2
+        bb.putInt(100, 0x12345678)
+        image[108] = 9 // 2^9 = 512 B/sec
+        image[109] = 0 // 2^0 = 1 sec/cluster
+
+        // FAT[2] = EOC (0xFFFFFFFF)
+        bb.putInt(fatOffSec * bps + 2 * 4, -1)
+
+        fun exfatTs(y: Int, m: Int, d: Int, h: Int): Int =
+            ((y - 1980) shl 25) or (m shl 21) or (d shl 16) or (h shl 11)
+
+        val rootOff = heapOffSec * bps
+        // Entry set 1 (Active): "usb_doc.txt" at cluster 3, NoFatChain, Modified 2024 < Created 2026 (anomaly)
+        val activePayload = "EXFAT_ACTIVE_PAYLOAD".toByteArray(Charsets.US_ASCII)
+        val aName = "usb_doc.txt"
+        image[rootOff] = 0x85.toByte()
+        image[rootOff + 1] = 2 // Stream + 1 Name
+        bb.putShort(rootOff + 4, 0x20)
+        bb.putInt(rootOff + 8, exfatTs(2026, 6, 1, 12))  // Created
+        bb.putInt(rootOff + 12, exfatTs(2024, 1, 1, 8))  // Modified (older!)
+        image[rootOff + 32] = 0xC0.toByte()
+        image[rootOff + 33] = 0x02 // NoFatChain
+        image[rootOff + 35] = aName.length.toByte()
+        bb.putInt(rootOff + 52, 3) // FirstCluster = 3
+        bb.putLong(rootOff + 56, activePayload.size.toLong())
+        image[rootOff + 64] = 0xC1.toByte()
+        aName.toByteArray(Charsets.UTF_16LE).copyInto(image, rootOff + 66)
+        activePayload.copyInto(image, (heapOffSec + (3 - 2)) * bps)
+
+        // Entry set 2 (Deleted): "gone.txt" at cluster 4
+        val delPayload = "EXFAT_DELETED_SECRET".toByteArray(Charsets.US_ASCII)
+        val dOff = rootOff + 96
+        val dName = "gone.txt"
+        image[dOff] = 0x05.toByte() // Deleted File Entry
+        image[dOff + 1] = 2
+        bb.putShort(dOff + 4, 0x20)
+        image[dOff + 32] = 0x40.toByte() // Deleted Stream Ext
+        image[dOff + 33] = 0x02
+        image[dOff + 35] = dName.length.toByte()
+        bb.putInt(dOff + 52, 4) // FirstCluster = 4
+        bb.putLong(dOff + 56, delPayload.size.toLong())
+        image[dOff + 64] = 0x41.toByte() // Deleted Name Ext
+        dName.toByteArray(Charsets.UTF_16LE).copyInto(image, dOff + 66)
+        delPayload.copyInto(image, (heapOffSec + (4 - 2)) * bps)
+
+        val reader = ByteArrayEvidenceReader(image)
+        val disk = DiskImageAnalyzer.analyze(reader, 512)
+        assertTrue(disk.filesystems.any { it.fsType == "exFAT" })
+
+        val exReport = com.example.data.forensics.ExFatForensicExtractor.scanAllExFat(reader, disk)
+        assertEquals(1, exReport.totalActive)
+        assertEquals(1, exReport.totalDeleted)
+        assertEquals(1, exReport.totalAnomalies)
+
+        val allEntries = exReport.volumes.flatMap { it.entries }
+        val activeExtracted = com.example.data.forensics.ExFatForensicExtractor.extractEntryBytes(
+            reader, allEntries.first { !it.isDeleted }
+        )
+        assertEquals("EXFAT_ACTIVE_PAYLOAD", String(activeExtracted.bytes, Charsets.US_ASCII))
+
+        val deletedExtracted = com.example.data.forensics.ExFatForensicExtractor.extractEntryBytes(
+            reader, allEntries.first { it.isDeleted }
+        )
+        assertEquals("EXFAT_DELETED_SECRET", String(deletedExtracted.bytes, Charsets.US_ASCII))
+
+        val corr = ForensicCorrelationEngine.correlate(
+            emptyList(), emptyList(), null, emptyList(), disk, null, null, exReport, null, null
+        )
+        assertTrue(corr.alerts.any { it.id == "exfat:deleted" })
+        assertTrue(corr.alerts.any { it.id == "exfat:mac_anomaly" })
+    }
+
+    @Test
+    fun `ntfs forensic extractor recovers deleted resident data and active non-resident data runs`() {
+        val bps = 512
+        val spc = 2 // 1024 B clusters
+        val clusterSize = bps * spc
+        val mftLcn = 1L
+        val recordSize = 1024
+        val image = ByteArray(clusterSize * 6)
+        val boot = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        // NTFS Boot Sector
+        "NTFS    ".toByteArray(Charsets.US_ASCII).copyInto(image, 3)
+        boot.putShort(11, bps.toShort())
+        image[13] = spc.toByte()
+        boot.putLong(48, mftLcn)
+        image[64] = (-10).toByte() // 1024 B MFT records
+
+        fun buildMftRecord(
+            inUse: Boolean,
+            name: String,
+            residentPayload: ByteArray?,
+            nonResidentRun: Pair<Long, Long>?,
+            logicalSize: Long
+        ): ByteArray {
+            val rec = ByteArray(recordSize)
+            val rb = ByteBuffer.wrap(rec).order(ByteOrder.LITTLE_ENDIAN)
+            "FILE".toByteArray(Charsets.US_ASCII).copyInto(rec, 0)
+            rb.putShort(4, 48) // USA off
+            rb.putShort(6, 3)  // USA count (USN + 2 sectors)
+            rb.putShort(16, 1)
+            rb.putShort(20, 56) // first attr
+            rb.putShort(22, if (inUse) 1 else 0)
+            rb.putShort(48, 0x0005)
+            rb.putShort(50, 0x0000)
+            rb.putShort(52, 0x0000)
+            var off = 56
+            // $FILE_NAME (0x30)
+            val nBytes = name.toByteArray(Charsets.UTF_16LE)
+            val fnLen = 66 + nBytes.size
+            val fnAttrLen = ((24 + fnLen) + 7) and 7.inv()
+            rb.putInt(off, 0x30)
+            rb.putInt(off + 4, fnAttrLen)
+            rb.putInt(off + 16, fnLen)
+            rb.putShort(off + 20, 24)
+            rec[off + 24 + 64] = name.length.toByte()
+            rec[off + 24 + 65] = 1 // Win32
+            nBytes.copyInto(rec, off + 24 + 66)
+            off += fnAttrLen
+
+            if (residentPayload != null) {
+                val dAttrLen = ((24 + residentPayload.size) + 7) and 7.inv()
+                rb.putInt(off, 0x80)
+                rb.putInt(off + 4, dAttrLen)
+                rb.putInt(off + 16, residentPayload.size)
+                rb.putShort(off + 20, 24)
+                residentPayload.copyInto(rec, off + 24)
+                off += dAttrLen
+            } else if (nonResidentRun != null) {
+                val dAttrLen = 64
+                rb.putInt(off, 0x80)
+                rb.putInt(off + 4, dAttrLen)
+                rec[off + 8] = 1 // non-resident
+                rb.putShort(off + 32, 56) // runlist offset
+                rb.putLong(off + 48, logicalSize)
+                rec[off + 56] = 0x11 // 1-byte len, 1-byte LCN delta
+                rec[off + 57] = nonResidentRun.second.toByte()
+                rec[off + 58] = nonResidentRun.first.toByte()
+                rec[off + 59] = 0x00
+                off += dAttrLen
+            }
+            rb.putInt(off, -1)
+            rb.putShort(510, 0x0005)
+            rb.putShort(1022, 0x0005)
+            return rec
+        }
+
+        // Record #0: $MFT spanning 2 records at LCN 1 (1 cluster = 1024 B, so make run length 2 clusters!)
+        val rec0 = buildMftRecord(true, "\$MFT", null, 1L to 2L, (recordSize * 2).toLong())
+        val deletedPayload = "NTFS_DELETED_RESIDENT_OK".toByteArray(Charsets.US_ASCII)
+        val rec1 = buildMftRecord(false, "secret.txt", deletedPayload, null, deletedPayload.size.toLong())
+        val nonResPayload = "NTFS_NONRES_RUN_DATA!".toByteArray(Charsets.US_ASCII)
+        nonResPayload.copyInto(image, 4 * clusterSize)
+        val rec2 = buildMftRecord(true, "report.log", null, 4L to 1L, nonResPayload.size.toLong())
+        // Re-emit rec0 with 3 clusters run length
+        val rec0Full = buildMftRecord(true, "\$MFT", null, 1L to 3L, (recordSize * 3).toLong())
+        rec0Full.copyInto(image, 1 * clusterSize)
+        rec1.copyInto(image, 1 * clusterSize + recordSize)
+        rec2.copyInto(image, 1 * clusterSize + recordSize * 2)
+
+        val reader = ByteArrayEvidenceReader(image)
+        val report = com.example.data.forensics.NtfsForensicExtractor.scanVolume(reader, 0L, image.size.toLong())
+        assertEquals(1, report.deletedCount)
+        assertEquals(1, report.activeCount)
+
+        val delRes = com.example.data.forensics.NtfsForensicExtractor.extractEntryBytes(
+            reader, report.entries.first { it.isDeleted }
+        )
+        assertEquals("NTFS_DELETED_RESIDENT_OK", String(delRes.bytes, Charsets.US_ASCII))
+
+        val actRes = com.example.data.forensics.NtfsForensicExtractor.extractEntryBytes(
+            reader, report.entries.first { !it.isDeleted }
+        )
+        assertEquals("NTFS_NONRES_RUN_DATA!", String(actRes.bytes, Charsets.US_ASCII))
+
+        // Verify EOCD-aware ZIP carving + SQLite 3 page-size carving
+        val zipBlob = ByteArray(8) + byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(10) +
+            byteArrayOf(0x50, 0x4B, 0x05, 0x06) + ByteArray(18) + ByteArray(40)
+        val carvedZip = ExtractedFileAnalyzer.carveSignatureHit(
+            ByteArrayEvidenceReader(zipBlob),
+            SignatureHit("ZIP/DOCX/APK", 8L, "50 4B 03 04")
+        )
+        assertTrue(carvedZip.recoveryNote.contains("EOCD"))
+        assertEquals(36L, carvedZip.sizeBytes)
+
+        val sqliteHdr = ByteArray(64)
+        "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII).copyInto(sqliteHdr, 0)
+        ByteBuffer.wrap(sqliteHdr).order(ByteOrder.BIG_ENDIAN).apply {
+            putShort(16, 512)
+            putInt(28, 2) // 2 pages * 512 = 1024
+        }
+        val carvedDb = ExtractedFileAnalyzer.carveSignatureHit(
+            ByteArrayEvidenceReader(ByteArray(4) + sqliteHdr),
+            SignatureHit("SQLite 3", 4L, "53 51 4C 69")
+        )
+        assertTrue(carvedDb.recoveryNote.contains("SQLite 3"))
     }
 }

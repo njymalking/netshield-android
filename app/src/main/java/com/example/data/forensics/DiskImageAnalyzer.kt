@@ -416,6 +416,34 @@ object DiskImageAnalyzer {
         if (boot.size < 512) return null
         val oem = String(boot, 3, 8, Charsets.US_ASCII)
         val bb = ByteBuffer.wrap(boot).order(ByteOrder.LITTLE_ENDIAN)
+
+        // exFAT (offsets 11..53 are zero; geometry shifts live at offsets 108..109)
+        if (oem == "EXFAT   ") {
+            val bpsShift = boot[108].toInt() and 0xFF
+            val spcShift = boot[109].toInt() and 0xFF
+            if (bpsShift in 9..12 && spcShift in 0..(25 - bpsShift)) {
+                val bps = 1 shl bpsShift
+                val spc = 1 shl spcShift
+                val volLenSectors = bb.getLong(72)
+                val fatOffSectors = bb.getInt(80).toLong() and 0xFFFFFFFFL
+                val heapOffSectors = bb.getInt(88).toLong() and 0xFFFFFFFFL
+                val clusterCount = bb.getInt(92).toLong() and 0xFFFFFFFFL
+                val rootCluster = bb.getInt(96).toLong() and 0xFFFFFFFFL
+                val serial = bb.getInt(100)
+                val warning = if (volLenSectors * bps > reader.totalSize) "طول وحدة exFAT يتجاوز حجم الصورة." else null
+                return FilesystemBootReport(
+                    partitionIndex = partitionIndex,
+                    fsType = "exFAT",
+                    volumeOffset = volumeOffset,
+                    volumeLabel = "exFAT",
+                    bytesPerSector = bps,
+                    sectorsPerCluster = spc,
+                    detail = "Serial: ${"%08X".format(Locale.US, serial)} • Clusters=$clusterCount • HeapSec=$heapOffSectors • FatSec=$fatOffSectors • Root=$rootCluster",
+                    warning = warning
+                )
+            }
+        }
+
         val bytesPerSector = bb.getShort(11).toInt() and 0xFFFF
         val sectorsPerCluster = boot[13].toInt() and 0xFF
         if (bytesPerSector !in setOf(512, 1024, 2048, 4096) || sectorsPerCluster == 0) return null

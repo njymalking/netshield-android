@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -227,11 +229,16 @@ fun NetShieldApp(
             containerColor = MaterialTheme.colorScheme.background,
             bottomBar = {
                 Surface(color = MaterialTheme.colorScheme.surface) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                    ) {
                         if (!useRail) {
                             NavigationBar(
                                 containerColor = MaterialTheme.colorScheme.surface,
-                                tonalElevation = 0.dp
+                                tonalElevation = 0.dp,
+                                windowInsets = WindowInsets(0, 0, 0, 0)
                             ) {
                                 NetShieldDestination.entries.forEach { dest ->
                                     val selected = currentDestination?.hierarchy?.any { it.route == dest.route } == true
@@ -256,16 +263,17 @@ fun NetShieldApp(
                                 }
                             }
                         }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                         Text(
                             text = stringResource(R.string.developer_credit),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 5.dp)
                                 .testTag("developer_credit_footer")
                         )
                     }
@@ -448,6 +456,9 @@ fun NetShieldApp(
                                     onClearForensicsFeedback = forensicsViewModel::clearFeedback,
                                     onRunCorrelation = { forensicsViewModel.runCorrelation(findings) },
                                     onInspectFat32Entry = forensicsViewModel::inspectFat32Entry,
+                                    onInspectExFatEntry = forensicsViewModel::inspectExFatEntry,
+                                    onInspectNtfsEntry = forensicsViewModel::inspectNtfsEntry,
+                                    onInspectZipEntry = forensicsViewModel::inspectZipEntry,
                                     onInspectSignatureHit = forensicsViewModel::inspectSignatureHit,
                                     onExportExtractedFile = forensicsViewModel::exportExtractedFile,
                                     onClearInspectedFile = forensicsViewModel::clearInspectedFile,

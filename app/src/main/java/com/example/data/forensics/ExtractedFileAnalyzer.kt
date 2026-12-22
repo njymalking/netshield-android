@@ -38,7 +38,7 @@ data class ExtractedFileAnalysis(
  * - Bounded footer-aware carving for PNG / JPEG / PDF signature hits
  */
 object ExtractedFileAnalyzer {
-    const val DEFAULT_CARVE_LIMIT = 512 * 1024 // 512 KiB
+    const val DEFAULT_CARVE_LIMIT = 2 * 1024 * 1024 // 2 MiB
 
     private val MAGIC_MAP: List<Triple<String, ByteArray, Set<String>>> = listOf(
         Triple("PNG", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A), setOf("png")),
@@ -129,6 +129,31 @@ object ExtractedFileAnalyzer {
             "PDF" -> {
                 val idx = indexOfPattern(window, "%%EOF".toByteArray(Charsets.US_ASCII))
                 if (idx >= 0) minOf(window.size, idx + 7) to "تم تحديد نهاية PDF (%%EOF) بدقة." else window.size to "لم يُرصد وسم النهاية %%EOF ضمن نطاق النحت."
+            }
+            "ZIP/DOCX/APK" -> {
+                val eocd = indexOfPattern(window, byteArrayOf(0x50, 0x4B, 0x05, 0x06), start = 4)
+                if (eocd >= 0 && eocd + 22 <= window.size) {
+                    val commentLen = ((window[eocd + 21].toInt() and 0xFF) shl 8) or (window[eocd + 20].toInt() and 0xFF)
+                    val end = minOf(window.size, eocd + 22 + commentLen)
+                    end to "تم تحديد نهاية ZIP/DOCX/APK (EOCD) بدقة."
+                } else {
+                    window.size to "لم يُرصد سجل النهاية EOCD ضمن نطاق النحت."
+                }
+            }
+            "SQLite 3" -> {
+                if (window.size >= 32) {
+                    val pageSizeRaw = ((window[16].toInt() and 0xFF) shl 8) or (window[17].toInt() and 0xFF)
+                    val pageSize = if (pageSizeRaw == 1) 65536L else pageSizeRaw.toLong()
+                    val pages = ByteBuffer.wrap(window, 28, 4).slice().order(ByteOrder.BIG_ENDIAN).int.toLong() and 0xFFFFFFFFL
+                    val dbLen = pageSize * pages
+                    if (pageSize in setOf(512L, 1024L, 2048L, 4096L, 8192L, 16384L, 32768L, 65536L) && pages > 0L) {
+                        minOf(window.size, dbLen.coerceAtMost(window.size.toLong()).toInt()) to "تم تقدير طول SQLite 3 من الترويسة ($pageSize B × $pages صفحة)."
+                    } else {
+                        window.size to "نحت محدود لقاعدة SQLite 3 (${window.size} بايت)."
+                    }
+                } else {
+                    window.size to "ترويسة SQLite 3 مقطوعة."
+                }
             }
             else -> window.size to "نحت محدود بدءاً من التوقيع (${window.size} بايت) — تحقق من البنية الكاملة قبل الاعتماد."
         }
