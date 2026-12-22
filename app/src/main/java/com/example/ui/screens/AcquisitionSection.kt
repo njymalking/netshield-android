@@ -103,6 +103,9 @@ fun LazyListScope.acquisitionSectionItems(
         UsbOtgInventoryCard()
     }
     item {
+        UsbImagingLabCard()
+    }
+    item {
         TermuxAcquisitionCard()
     }
 }
