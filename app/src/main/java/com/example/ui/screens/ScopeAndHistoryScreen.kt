@@ -126,29 +126,37 @@ fun ScopeAndHistoryScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "فرض قائمة النطاق (Scope Guard)",
+                                        text = "حارس النطاق المصرح (Fail-Closed)",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "يمنع فحص أي هدف غير مضاف في القائمة البيضاء.",
+                                        text = "مفعّل دائماً ولا يمكن تعطيله. يستخدم المطابقة الحرفية التامة فقط.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Switch(
-                                    checked = scopeState.enforced,
-                                    onCheckedChange = onToggleEnforced,
-                                    modifier = Modifier.testTag("scope_enforce_switch")
-                                )
+                                Surface(
+                                    color = CyberEmerald.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(99.dp),
+                                    border = BorderStroke(1.dp, CyberEmerald.copy(alpha = 0.45f)),
+                                    modifier = Modifier.testTag("scope_always_active_badge")
+                                ) {
+                                    Text(
+                                        text = "مفعّل دائماً",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CyberEmerald,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
                             }
 
                             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                 OutlinedTextField(
                                     value = scopeState.input,
                                     onValueChange = onScopeInputChange,
-                                    label = { Text("إضافة نطاق أو IP مصرح به") },
-                                    placeholder = { Text("example.com أو 192.168.1.1") },
+                                    label = { Text("إضافة نطاق أو IPv4 مصرح به") },
+                                    placeholder = { Text("lab.example.com أو 192.168.1.1") },
                                     singleLine = true,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -191,6 +199,16 @@ fun ScopeAndHistoryScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
+                }
+
+                if (scopeState.allowedTargets.isEmpty()) {
+                    item {
+                        EmptyForensicsCard(
+                            icon = Icons.Rounded.VerifiedUser,
+                            title = "القائمة البيضاء فارغة (منع افتراضي)",
+                            subtitle = "لحمايتك لا توجد نطاقات مفعّلة مسبقاً. أضف أول نطاق أو عنوان IP مصرح لك بفحصه بالأعلى لبدء استخدام فاحص الشبكة."
+                        )
+                    }
                 }
 
                 items(scopeState.allowedTargets, key = { it }) { target ->

@@ -58,7 +58,7 @@ enum class ScannerTool(val labelAr: String) {
 
 data class ScannerUiState(
     val selectedTool: ScannerTool = ScannerTool.REACHABILITY,
-    val hostInput: String = "cloudflare.com",
+    val hostInput: String = "",
     val isScanning: Boolean = false,
     val scanProgress: Float = 0f,
     val progressLabel: String = "",
@@ -237,9 +237,9 @@ class NetShieldViewModel(application: Application) : AndroidViewModel(applicatio
         _scopeState.update { it.copy(input = value, error = null) }
     }
 
-    fun setScopeEnforced(enforced: Boolean) {
-        scopeGuard.setEnforced(enforced)
-        _scopeState.update { it.copy(enforced = enforced) }
+    fun setScopeEnforced(@Suppress("UNUSED_PARAMETER") enforced: Boolean) {
+        scopeGuard.setEnforced(true)
+        _scopeState.update { it.copy(enforced = true) }
     }
 
     fun addScopeTarget(raw: String = _scopeState.value.input) {

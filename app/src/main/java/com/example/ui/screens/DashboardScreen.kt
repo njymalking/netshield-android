@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Refresh
@@ -78,6 +80,10 @@ fun DashboardScreen(
     snapshot: NetworkSnapshot,
     onRefresh: () -> Unit,
     onNavigateToScanner: () -> Unit,
+    onOpenForensicsLab: () -> Unit = {},
+    vaultLockEnabled: Boolean = false,
+    isDeviceSecure: Boolean = false,
+    onToggleVaultLock: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -139,6 +145,47 @@ fun DashboardScreen(
                 onOpenNetwork = { openSystemSettings(context, Settings.ACTION_WIRELESS_SETTINGS) },
                 onOpenSecurity = { openSystemSettings(context, Settings.ACTION_SECURITY_SETTINGS) },
                 onQuickScan = onNavigateToScanner
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                border = BorderStroke(1.dp, CyberCyan.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenForensicsLab)
+                    .testTag("dashboard_forensics_lab_card")
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = CyberCyan,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.forensics_dashboard_card_title),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.forensics_dashboard_card_desc),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            VaultLockSettingCard(
+                lockEnabled = vaultLockEnabled,
+                isDeviceSecure = isDeviceSecure,
+                onToggleLock = onToggleVaultLock
             )
         }
 

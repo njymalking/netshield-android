@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.net.Uri
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,25 +11,38 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.data.local.CaseEntity
+import com.example.data.local.CasePriority
+import com.example.data.local.CaseStatus
+import com.example.data.local.CaseWithCounts
+import com.example.data.local.CustodyAction
+import com.example.data.local.CustodyEventEntity
+import com.example.data.local.EvidenceEntity
+import com.example.data.local.EvidenceType
 import com.example.data.local.ScanRecord
 import com.example.ui.state.CryptoUiState
+import com.example.ui.state.ForensicsUiState
 import com.example.ui.state.ScopeUiState
 
-private enum class ToolsSubTab(val labelAr: String) {
+enum class ToolsSubTab(val labelAr: String) {
+    CASES("القضايا"),
+    EVIDENCE("الأدلة"),
+    CUSTODY("الحيازة"),
+    LAB("فحص الصور"),
     SCOPE("النطاق المصرح"),
     CRYPTO("مختبر التشفير"),
     HISTORY("سجل الفحوصات")
@@ -36,6 +50,38 @@ private enum class ToolsSubTab(val labelAr: String) {
 
 @Composable
 fun ToolsHubScreen(
+    activeTab: ToolsSubTab,
+    onSelectTab: (ToolsSubTab) -> Unit,
+    casesWithCounts: List<CaseWithCounts>,
+    allCases: List<CaseEntity>,
+    evidenceList: List<EvidenceEntity>,
+    custodyEvents: List<CustodyEventEntity>,
+    forensicsState: ForensicsUiState,
+    onCreateCase: (String, String, String, String, String, CaseStatus, CasePriority, () -> Unit) -> Unit,
+    onUpdateCase: (CaseEntity, String, String, String, String, CaseStatus, CasePriority, () -> Unit) -> Unit,
+    onToggleArchiveCase: (Long, Boolean) -> Unit,
+    onDeleteCase: (Long) -> Unit,
+    onSelectCaseFilter: (Long?) -> Unit,
+    onOpenEvidenceForCase: (Long) -> Unit,
+    onOpenCustodyForCase: (Long) -> Unit,
+    onOpenCustodyForEvidence: (Long, Long) -> Unit,
+    onInspectPickedFile: (Uri) -> Unit,
+    onClearPendingInspection: () -> Unit,
+    onRegisterEvidence: (Long, String, String, EvidenceType, String, String, Long, String, String, String, String, Boolean, () -> Unit) -> Unit,
+    onUpdateEvidence: (EvidenceEntity, String, EvidenceType, String, String, () -> Unit) -> Unit,
+    onVerifyEvidence: (Long) -> Unit,
+    onDeleteEvidence: (Long) -> Unit,
+    onAppendCustodyEvent: (Long, Long?, CustodyAction, String, String, String, String, String, () -> Unit) -> Unit,
+    onVerifyCustodyChain: () -> Unit,
+    onSignChainHead: () -> Unit,
+    onExportCustodyJson: (Long?) -> Unit,
+    onClearExportedJson: () -> Unit,
+    onExportCaseDossier: (Long, Boolean) -> Unit,
+    onClearExportedDossier: () -> Unit,
+    onAnalyzeDiskImage: (Uri, Int) -> Unit,
+    onLoadHexSlice: (Uri, Long, Int) -> Unit,
+    onClearForensicsFeedback: () -> Unit,
+    onRunCorrelation: () -> Unit = {},
     scopeState: ScopeUiState,
     cryptoState: CryptoUiState,
     gatewayIp: String,
@@ -56,8 +102,6 @@ fun ToolsHubScreen(
     onStartNewScan: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var activeTab by rememberSaveable { mutableStateOf(ToolsSubTab.SCOPE) }
-
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -68,19 +112,25 @@ fun ToolsHubScreen(
         ) {
             ToolsSubTab.entries.forEach { tab ->
                 val icon = when (tab) {
+                    ToolsSubTab.CASES -> Icons.Rounded.FolderOpen
+                    ToolsSubTab.EVIDENCE -> Icons.Rounded.Inventory2
+                    ToolsSubTab.CUSTODY -> Icons.Rounded.Link
+                    ToolsSubTab.LAB -> Icons.Rounded.Storage
                     ToolsSubTab.SCOPE -> Icons.Rounded.VerifiedUser
                     ToolsSubTab.CRYPTO -> Icons.Rounded.Science
                     ToolsSubTab.HISTORY -> Icons.Rounded.History
                 }
+                val label = when (tab) {
+                    ToolsSubTab.CASES -> "${tab.labelAr} (${casesWithCounts.size})"
+                    ToolsSubTab.EVIDENCE -> "${tab.labelAr} (${evidenceList.size})"
+                    ToolsSubTab.CUSTODY -> "${tab.labelAr} (${custodyEvents.size})"
+                    ToolsSubTab.HISTORY -> "${tab.labelAr} (${records.size})"
+                    else -> tab.labelAr
+                }
                 FilterChip(
                     selected = activeTab == tab,
-                    onClick = { activeTab = tab },
-                    label = {
-                        Text(
-                            if (tab == ToolsSubTab.HISTORY) "${tab.labelAr} (${records.size})"
-                            else tab.labelAr
-                        )
-                    },
+                    onClick = { onSelectTab(tab) },
+                    label = { Text(label) },
                     leadingIcon = {
                         Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
@@ -90,6 +140,65 @@ fun ToolsHubScreen(
         }
 
         when (activeTab) {
+            ToolsSubTab.CASES -> {
+                CaseManagementScreen(
+                    cases = casesWithCounts,
+                    uiState = forensicsState,
+                    onCreateCase = onCreateCase,
+                    onUpdateCase = onUpdateCase,
+                    onToggleArchive = onToggleArchiveCase,
+                    onDeleteCase = onDeleteCase,
+                    onOpenEvidenceForCase = onOpenEvidenceForCase,
+                    onOpenCustodyForCase = onOpenCustodyForCase,
+                    onExportDossier = onExportCaseDossier,
+                    onClearExportedDossier = onClearExportedDossier,
+                    onClearFeedback = onClearForensicsFeedback,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            ToolsSubTab.EVIDENCE -> {
+                EvidenceManagementScreen(
+                    cases = allCases,
+                    evidenceList = evidenceList,
+                    uiState = forensicsState,
+                    onSelectCaseFilter = onSelectCaseFilter,
+                    onInspectPickedFile = onInspectPickedFile,
+                    onClearPendingInspection = onClearPendingInspection,
+                    onRegisterEvidence = onRegisterEvidence,
+                    onUpdateEvidence = onUpdateEvidence,
+                    onVerifyEvidence = onVerifyEvidence,
+                    onDeleteEvidence = onDeleteEvidence,
+                    onOpenCustodyForEvidence = onOpenCustodyForEvidence,
+                    onClearFeedback = onClearForensicsFeedback,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            ToolsSubTab.CUSTODY -> {
+                CustodyScreen(
+                    cases = allCases,
+                    evidenceList = evidenceList,
+                    events = custodyEvents,
+                    uiState = forensicsState,
+                    onSelectCaseFilter = onSelectCaseFilter,
+                    onAppendEvent = onAppendCustodyEvent,
+                    onVerifyChain = onVerifyCustodyChain,
+                    onSignHead = onSignChainHead,
+                    onExportJson = onExportCustodyJson,
+                    onClearExportedJson = onClearExportedJson,
+                    onClearFeedback = onClearForensicsFeedback,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            ToolsSubTab.LAB -> {
+                ForensicLabScreen(
+                    uiState = forensicsState,
+                    onAnalyzeUri = onAnalyzeDiskImage,
+                    onLoadHexSlice = onLoadHexSlice,
+                    onClearFeedback = onClearForensicsFeedback,
+                    onRunCorrelation = onRunCorrelation,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             ToolsSubTab.SCOPE -> {
                 ScopeAndHistoryScreen(
                     scopeState = scopeState,
