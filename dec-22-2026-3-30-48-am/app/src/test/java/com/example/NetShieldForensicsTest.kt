@@ -1,0 +1,556 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.defense.VaultLockManager
+import com.example.data.forensics.ByteArrayEvidenceReader
+import com.example.data.forensics.CaseReportExporter
+import com.example.data.forensics.DeepFilesystemAnalyzer
+import com.example.data.forensics.DeepFilesystemReport
+import com.example.data.forensics.DiskImageAnalyzer
+import com.example.data.forensics.ForensicCorrelationEngine
+import com.example.data.forensics.NtfsStreamReport
+import com.example.data.forensics.NtfsTimelineItem
+import com.example.data.local.CasePriority
+import com.example.data.local.CaseRepository
+import com.example.data.local.CaseStatus
+import com.example.data.local.CustodyAction
+import com.example.data.local.CustodyVerificationResult
+import com.example.data.local.EvidenceEntity
+import com.example.data.local.EvidenceIntegrity
+import com.example.data.local.EvidenceType
+import com.example.data.local.FindingEntity
+import com.example.data.local.NetShieldDatabase
+import com.example.data.recon.ScopeGuard
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.CRC32
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class NetShieldForensicsTest {
+
+    private lateinit var context: Context
+    private lateinit var db: NetShieldDatabase
+    private lateinit var repo: CaseRepository
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences("netshield_scope", Context.MODE_PRIVATE).edit().clear().commit()
+        db = Room.inMemoryDatabaseBuilder(context, NetShieldDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = CaseRepository(db)
+    }
+
+    @After
+    fun tearDown() {
+        db.close()
+    }
+
+    // ── ScopeGuard Stage 01 Fail-Closed Tests ──
+
+    @Test
+    fun `scope guard is fail-closed empty by default and rejects disabling`() {
+        val guard = ScopeGuard(context)
+        assertTrue(guard.isEnforced())
+        assertTrue(guard.getAllowlist().isEmpty())
+        assertFalse(guard.isAllowed("example.com"))
+        assertFalse(guard.isAllowed("cloudflare.com"))
+
+        guard.setEnforced(false)
+        assertTrue(guard.isEnforced())
+        assertFalse(guard.isAllowed("example.com"))
+    }
+
+    @Test
+    fun `scope guard enforces exact matching and rejects malformed targets`() {
+        val guard = ScopeGuard(context)
+        assertTrue(guard.addTarget("lab.example.com").isSuccess)
+        assertTrue(guard.addTarget("192.168.10.5").isSuccess)
+
+        assertTrue(guard.isAllowed("LAB.EXAMPLE.COM"))
+        assertTrue(guard.isAllowed("192.168.10.5"))
+        // No suffix/wildcard matching
+        assertFalse(guard.isAllowed("sub.lab.example.com"))
+        assertFalse(guard.isAllowed("example.com"))
+
+        // Reject malformed inputs
+        listOf(
+            "https://lab.example.com",
+            "http://lab.example.com/path",
+            "lab.example.com:443",
+            "user@lab.example.com",
+            "*.example.com",
+            "lab.example.com?q=1",
+            "999.1.1.1",
+            "01.2.3.4",
+            "192.168.1"
+        ).forEach { bad ->
+            assertFalse("Expected rejection for: $bad", guard.addTarget(bad).isSuccess)
+        }
+    }
+
+    // ── CaseRepository Controlled Delete & SHA-256 Chain Tests ──
+
+    @Test
+    fun `controlled delete blocks linked records and allows deleting unlinked case`() = runTest {
+        val unlinked = repo.createCase(
+            caseCode = "CASE-2026-001",
+            title = "قضية اختبارية فارغة",
+            description = "",
+            investigatorName = "أحمد",
+            authorizationRef = "",
+            status = CaseStatus.OPEN,
+            priority = CasePriority.LOW
+        ).getOrThrow()
+        assertTrue(repo.deleteCaseControlled(unlinked.id).isSuccess)
+
+        val linked = repo.createCase(
+            caseCode = "CASE-2026-002",
+            title = "قضية مرتبطة بدليل",
+            description = "اختبار الحذف المنضبط",
+            investigatorName = "فاحص أ",
+            authorizationRef = "AUTH-12",
+            status = CaseStatus.ACTIVE,
+            priority = CasePriority.HIGH
+        ).getOrThrow()
+
+        val fakeSha = "a".repeat(64)
+        val ev = repo.registerEvidence(
+            caseId = linked.id,
+            evidenceCode = "EV-2026-001",
+            label = "صورة قرص اختبارية",
+            type = EvidenceType.DISK_IMAGE,
+            sourceUri = "",
+            fileName = "disk.img",
+            fileSizeBytes = 1024L,
+            sha256 = fakeSha,
+            headerSignature = "FAT32",
+            collectedBy = "فاحص أ",
+            notes = "",
+            logCollectionCustody = true
+        ).getOrThrow()
+
+        // Must refuse deleting case or evidence while linked to custody events
+        assertTrue(repo.deleteCaseControlled(linked.id).isFailure)
+        assertTrue(repo.deleteEvidenceControlled(ev.id).isFailure)
+
+        val verifyOk = repo.verifyCustodyChain()
+        assertTrue(verifyOk.isValid)
+        assertEquals(1, verifyOk.totalEvents)
+    }
+
+    @Test
+    fun `custody chain detects tampering and refuses JSON export`() = runTest {
+        val c = repo.createCase(
+            caseCode = "CASE-2026-010",
+            title = "اختبار كشف التلاعب",
+            description = "",
+            investigatorName = "سالم",
+            authorizationRef = "",
+            status = CaseStatus.ACTIVE,
+            priority = CasePriority.CRITICAL
+        ).getOrThrow()
+
+        repo.appendCustodyEvent(c.id, null, CustodyAction.COLLECTED, "سالم", "", "سالم", "جمع", "ختم سليم").getOrThrow()
+        repo.appendCustodyEvent(c.id, null, CustodyAction.TRANSFERRED, "سالم", "سالم", "المختبر", "تحليل", "مغلف").getOrThrow()
+
+        assertTrue(repo.verifyCustodyChain().isValid)
+        assertTrue(repo.exportCustodyJson().isSuccess)
+
+        // Simulate out-of-band tampering in SQLite
+        db.openHelper.writableDatabase.execSQL("UPDATE custody_events SET actor = 'معدّل' WHERE sequence = 1")
+
+        val broken = repo.verifyCustodyChain()
+        assertFalse(broken.isValid)
+        assertEquals(1L, broken.brokenAtSequence)
+        assertTrue(repo.exportCustodyJson().isFailure)
+    }
+
+    // ── DiskImageAnalyzer MBR / GPT / FAT32 / Cross-Chunk Signature Tests ──
+
+    @Test
+    fun `disk analyzer parses synthetic MBR and FAT32 boot sector`() {
+        val sector = 512
+        val startLba = 2
+        val partSectors = 16
+        val image = ByteArray((startLba + partSectors) * sector)
+
+        // MBR partition 1: FAT32 LBA (0x0C)
+        val mbrBuf = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+        image[446] = 0x80.toByte()
+        image[446 + 4] = 0x0C.toByte()
+        mbrBuf.putInt(446 + 8, startLba)
+        mbrBuf.putInt(446 + 12, partSectors)
+        image[510] = 0x55.toByte()
+        image[511] = 0xAA.toByte()
+
+        // FAT32 BPB at partition offset
+        val volOff = startLba * sector
+        val vb = ByteBuffer.wrap(image, volOff, sector).slice().order(ByteOrder.LITTLE_ENDIAN)
+        vb.putShort(11, 512)
+        image[volOff + 13] = 8
+        vb.putShort(14, 32)
+        image[volOff + 16] = 2
+        vb.putInt(36, 100)
+        vb.putInt(44, 2)
+        "TESTFAT    ".toByteArray(Charsets.US_ASCII).copyInto(image, volOff + 71)
+        "FAT32   ".toByteArray(Charsets.US_ASCII).copyInto(image, volOff + 82)
+
+        val report = DiskImageAnalyzer.analyze(ByteArrayEvidenceReader(image), 512)
+        assertEquals("MBR", report.detectedScheme)
+        assertTrue(report.hasMbrSignature)
+        assertEquals(1, report.partitions.size)
+        assertEquals("FAT32", report.partitions.first().typeName)
+        assertEquals(1, report.filesystems.size)
+        assertEquals("FAT32", report.filesystems.first().fsType)
+        assertEquals("TESTFAT", report.filesystems.first().volumeLabel)
+    }
+
+    @Test
+    fun `disk analyzer validates GPT CRC32 and finds PDF signature across chunk boundary`() {
+        val sector = 512
+        val totalBytes = 70_000
+        val image = ByteArray(totalBytes)
+        val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        // Protective MBR
+        image[510] = 0x55.toByte()
+        image[511] = 0xAA.toByte()
+
+        // GPT partition entry at LBA 2 (offset 1024), 1 entry of 128 bytes
+        val partArrOff = 2 * sector
+        // Microsoft Basic Data GUID bytes (little endian mixed)
+        image[partArrOff] = 0xA2.toByte()
+        image[partArrOff + 1] = 0xA0.toByte()
+        image[partArrOff + 2] = 0xD0.toByte()
+        image[partArrOff + 3] = 0xEB.toByte()
+        bb.putLong(partArrOff + 32, 4L)
+        bb.putLong(partArrOff + 40, 20L)
+        "Data".toByteArray(Charsets.UTF_16LE).copyInto(image, partArrOff + 56)
+
+        val arrayCrc = CRC32().apply { update(image, partArrOff, 128) }.value.toInt()
+
+        // GPT Header at LBA 1 (offset 512)
+        val hdrOff = sector
+        "EFI PART".toByteArray(Charsets.US_ASCII).copyInto(image, hdrOff)
+        bb.putInt(hdrOff + 12, 92)
+        bb.putLong(hdrOff + 24, 1L)
+        bb.putLong(hdrOff + 32, 100L)
+        bb.putLong(hdrOff + 40, 4L)
+        bb.putLong(hdrOff + 48, 99L)
+        bb.putLong(hdrOff + 72, 2L)
+        bb.putInt(hdrOff + 80, 1)
+        bb.putInt(hdrOff + 84, 128)
+        bb.putInt(hdrOff + 88, arrayCrc)
+        val hdrCrc = CRC32().apply { update(image, hdrOff, 92) }.value.toInt()
+        bb.putInt(hdrOff + 16, hdrCrc)
+
+        // Place %PDF- straddling the 64 KiB (65536) chunk boundary
+        "%PDF-".toByteArray(Charsets.US_ASCII).copyInto(image, 65534)
+
+        val reader = ByteArrayEvidenceReader(image)
+        val report = DiskImageAnalyzer.analyze(reader, 512)
+        assertEquals("GPT", report.detectedScheme)
+        val gpt = requireNotNull(report.gptHeader)
+        assertTrue(gpt.headerCrcValid)
+        assertTrue(gpt.partitionArrayCrcValid)
+        assertEquals("Data", report.partitions.first().name)
+        assertTrue(report.signatureHits.any { it.signatureName == "PDF" && it.offset == 65534L })
+
+        val hex = DiskImageAnalyzer.readHexDump(reader, 512L, 32)
+        assertEquals(2, hex.size)
+        assertTrue(hex.first().ascii.startsWith("EFI PART"))
+    }
+
+    @Test
+    fun `case report exporter escapes HTML injection cleanly`() = runTest {
+        val c = repo.createCase(
+            caseCode = "CASE-2026-099",
+            title = "<script>alert(1)</script>",
+            description = "desc & \"quotes\"",
+            investigatorName = "Examiner",
+            authorizationRef = "",
+            status = CaseStatus.OPEN,
+            priority = CasePriority.LOW
+        ).getOrThrow()
+        val html = CaseReportExporter.buildHtmlDossier(c, emptyList(), emptyList(), repo.verifyCustodyChain())
+        assertFalse(html.contains("<script>alert(1)</script>"))
+        assertTrue(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"))
+    }
+
+    // ── DeepFilesystemAnalyzer FAT32 & NTFS Timeline Tests ──
+
+    @Test
+    fun `deep analyzer parses FAT32 root directory and detects cluster cycles`() {
+        val bps = 512
+        val reserved = 2
+        val fatCount = 1
+        val fatSize = 1
+        val dataOff = (reserved + fatCount * fatSize) * bps
+        val image = ByteArray(dataOff + bps * 2)
+        val bb = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        // FAT32 BPB
+        bb.putShort(11, bps.toShort())
+        image[13] = 1 // sectors per cluster
+        bb.putShort(14, reserved.toShort())
+        image[16] = fatCount.toByte()
+        bb.putInt(36, fatSize)
+        bb.putInt(44, 2) // root cluster = 2
+
+        // FAT1[2] = EOC (0x0FFFFFFF)
+        bb.putInt(reserved * bps + 2 * 4, 0x0FFFFFFF)
+
+        // Entry 0: deleted (0xE5)
+        image[dataOff] = 0xE5.toByte()
+        // Entry 1: "REPORT  TXT", attr 0x20 (Archive), cluster 5, size 128
+        val e1 = dataOff + 32
+        "REPORT  TXT".toByteArray(Charsets.US_ASCII).copyInto(image, e1)
+        image[e1 + 11] = 0x20
+        bb.putShort(e1 + 26, 5)
+        bb.putInt(e1 + 28, 128)
+        // Entry 2: end of directory (0x00)
+        image[dataOff + 64] = 0x00
+
+        val okReport = DeepFilesystemAnalyzer.parseFat32Root(ByteArrayEvidenceReader(image), 0L, image.size.toLong())
+        assertFalse(okReport.cycleDetected)
+        assertEquals(1, okReport.entries.size)
+        assertEquals("REPORT.TXT", okReport.entries.first().shortName)
+        assertEquals(128L, okReport.entries.first().sizeBytes)
+        assertEquals(5L, okReport.entries.first().firstCluster)
+
+        // Now force a self-loop cycle: fill directory slots with deleted entries and set FAT1[2] = 2
+        for (slot in 0 until 16) {
+            image[dataOff + slot * 32] = 0xE5.toByte()
+        }
+        bb.putInt(reserved * bps + 2 * 4, 2)
+        val cycleReport = DeepFilesystemAnalyzer.parseFat32Root(ByteArrayEvidenceReader(image), 0L, image.size.toLong())
+        assertTrue(cycleReport.cycleDetected)
+    }
+
+    @Test
+    fun `deep analyzer applies NTFS USA fixup in memory and detects SI vs FN timestamp disagreement`() {
+        val bps = 512
+        val spc = 2 // 1024-byte cluster
+        val clusterSize = bps * spc
+        val mftLcn = 1L
+        val recordSize = 1024
+        val image = ByteArray(clusterSize * 3)
+        val boot = ByteBuffer.wrap(image).order(ByteOrder.LITTLE_ENDIAN)
+
+        // NTFS Boot Sector
+        "NTFS    ".toByteArray(Charsets.US_ASCII).copyInto(image, 3)
+        boot.putShort(11, bps.toShort())
+        image[13] = spc.toByte()
+        boot.putLong(48, mftLcn)
+        image[64] = (-10).toByte() // 2^10 = 1024-byte MFT record
+
+        val recOff = (mftLcn * clusterSize).toInt()
+        val rec = ByteArray(recordSize)
+        val rb = ByteBuffer.wrap(rec).order(ByteOrder.LITTLE_ENDIAN)
+        "FILE".toByteArray(Charsets.US_ASCII).copyInto(rec, 0)
+        rb.putShort(4, 48) // USA offset
+        rb.putShort(6, 3)  // USA count (USN + 2 sectors)
+        rb.putShort(16, 1) // sequence number
+        rb.putShort(20, 56) // first attribute offset
+        rb.putShort(22, 1)  // flags: IN_USE
+
+        // USA array at offset 48: USN = 0x0007, original sector end words = 0x1122, 0x3344
+        rb.putShort(48, 0x0007)
+        rb.putShort(50, 0x1122)
+        rb.putShort(52, 0x3344)
+
+        val epochDiff = 116444736000000000L
+        val t1 = epochDiff + 1_768_000_000_000L * 10_000L // 2026-01-10 approx
+        val t2 = t1 + 5L * 86_400L * 10_000_000L          // +5 days later
+
+        // Attribute 1: $STANDARD_INFORMATION (0x10), resident, len = 72
+        var off = 56
+        rb.putInt(off, 0x10)
+        rb.putInt(off + 4, 72)
+        rec[off + 8] = 0
+        rb.putInt(off + 16, 48)
+        rb.putShort(off + 20, 24)
+        rb.putLong(off + 24, t1)     // SI created
+        rb.putLong(off + 24 + 8, t1) // SI modified
+        off += 72
+
+        // Attribute 2: $FILE_NAME (0x30), resident, "secret.pdf" (10 UTF-16LE chars = 20 bytes)
+        val fnName = "secret.pdf".toByteArray(Charsets.UTF_16LE)
+        val fnContentLen = 66 + fnName.size
+        val fnAttrLen = ((24 + fnContentLen) + 7) and 7.inv()
+        rb.putInt(off, 0x30)
+        rb.putInt(off + 4, fnAttrLen)
+        rec[off + 8] = 0
+        rb.putInt(off + 16, fnContentLen)
+        rb.putShort(off + 20, 24)
+        rb.putLong(off + 24, 5L)      // parent ref
+        rb.putLong(off + 24 + 8, t2)  // FN created
+        rb.putLong(off + 24 + 16, t2) // FN modified
+        rec[off + 24 + 64] = 10       // name length in chars
+        rec[off + 24 + 65] = 1        // Win32 namespace
+        fnName.copyInto(rec, off + 24 + 66)
+        off += fnAttrLen
+
+        // Attribute 3: unnamed non-resident $DATA (0x80) runlist -> LCN 1, len 1 cluster
+        rb.putInt(off, 0x80)
+        rb.putInt(off + 4, 48)
+        rec[off + 8] = 1
+        rec[off + 9] = 0
+        rb.putShort(off + 32, 34)
+        rec[off + 34] = 0x11 // 1-byte len, 1-byte LCN delta
+        rec[off + 35] = 0x01 // length = 1 cluster
+        rec[off + 36] = 0x01 // LCN = 1
+        rec[off + 37] = 0x00 // end of runlist
+        off += 48
+
+        // End marker
+        rb.putInt(off, -1)
+
+        // Write USN at the end of both 512-byte sectors
+        rb.putShort(510, 0x0007)
+        rb.putShort(1022, 0x0007)
+
+        // Verify non-mutating USA fixup copy
+        val originalLast = rec[1022]
+        val fixedCopy = requireNotNull(DeepFilesystemAnalyzer.applyUsaFixupCopy(rec, bps))
+        assertEquals(originalLast, rec[1022]) // original untouched
+        assertEquals(0x22.toByte(), fixedCopy[510])
+        assertEquals(0x44.toByte(), fixedCopy[1022])
+
+        rec.copyInto(image, recOff)
+
+        val stream = DeepFilesystemAnalyzer.parseNtfsMftTimeline(
+            ByteArrayEvidenceReader(image),
+            0L,
+            image.size.toLong()
+        )
+        assertEquals(1, stream.validRecords)
+        assertEquals(1, stream.mftDataRunsCount)
+        assertEquals(1, stream.timeline.size)
+        val item = stream.timeline.first()
+        assertEquals("secret.pdf", item.fileName)
+        assertTrue(item.inUse)
+        assertTrue(item.timestampDisagreement)
+    }
+
+    // ── ForensicCorrelationEngine & VaultLockManager Tests ──
+
+    @Test
+    fun `correlation engine links broken custody, evidence mismatch, NTFS disagreement, and exports JSON`() {
+        val evidence = listOf(
+            EvidenceEntity(
+                id = 1L,
+                caseId = 1L,
+                evidenceCode = "EV-1",
+                label = "ملف تالف",
+                type = EvidenceType.DISK_IMAGE.name,
+                sourceUri = "",
+                fileName = "img.dd",
+                fileSizeBytes = 1024L,
+                sha256 = "b".repeat(64),
+                headerSignature = "NTFS",
+                integrityStatus = EvidenceIntegrity.MISMATCH.name,
+                lastVerifiedAt = 0L,
+                collectedBy = "Analyst",
+                notes = "",
+                createdAt = 0L
+            )
+        )
+        val brokenChain = CustodyVerificationResult(
+            isValid = false,
+            totalEvents = 2,
+            brokenAtSequence = 2L,
+            reason = "تلاعب في الحدث #2",
+            verifiedAtUtc = "2026-01-10T00:00:00Z"
+        )
+        val findings = listOf(
+            FindingEntity(
+                id = "finding-1",
+                host = "192.168.1.1",
+                port = 22,
+                source = "port-scan",
+                title = "منفذ إدارة مكشوف",
+                description = "22/tcp open",
+                severity = "CRITICAL",
+                remediation = "أغلق المنفذ",
+                status = "open",
+                priorityTier = "P1"
+            )
+        )
+        val deep = DeepFilesystemReport(
+            fat32Roots = emptyList(),
+            ntfsStreams = listOf(
+                NtfsStreamReport(
+                    volumeOffset = 1024L,
+                    recordSize = 1024,
+                    scannedRecords = 1,
+                    validRecords = 1,
+                    mftDataRunsCount = 1,
+                    timeline = listOf(
+                        NtfsTimelineItem(
+                            mftRecordNumber = 5L,
+                            sequenceNumber = 1,
+                            inUse = true,
+                            fileName = "suspicious.bin",
+                            parentRecordNumber = 5L,
+                            siCreatedUtc = "2026-01-01T00:00:00Z",
+                            siModifiedUtc = "2026-01-01T00:00:00Z",
+                            fnCreatedUtc = "2026-01-10T00:00:00Z",
+                            fnModifiedUtc = "2026-01-10T00:00:00Z",
+                            timestampDisagreement = true,
+                            note = "diff"
+                        )
+                    ),
+                    warnings = emptyList()
+                )
+            ),
+            warnings = emptyList()
+        )
+
+        val report = ForensicCorrelationEngine.correlate(
+            evidence = evidence,
+            custodyEvents = emptyList(),
+            chainVerification = brokenChain,
+            findings = findings,
+            diskReport = null,
+            deepReport = deep
+        )
+        assertEquals(2, report.criticalCount)
+        assertEquals(2, report.highCount)
+        assertEquals(1, report.mediumCount)
+
+        val json = ForensicCorrelationEngine.toJson(report)
+        assertTrue(json.contains("\"schema\": \"netshield-correlation/1.0\""))
+        assertTrue(json.contains("custody:broken"))
+        assertTrue(json.contains("ev:mismatch:1"))
+        assertTrue(json.contains("ntfs:timestomp:1024"))
+    }
+
+    @Test
+    fun `vault lock manager persists toggle and stays safe without device credential`() {
+        val manager = VaultLockManager(context)
+        assertFalse(manager.isLockEnabled())
+        manager.setLockEnabled(true)
+        assertTrue(manager.isLockEnabled())
+        manager.setLockEnabled(false)
+        assertFalse(manager.isLockEnabled())
+        if (!manager.isDeviceSecure()) {
+            assertEquals(null, manager.createUnlockIntent("Title", "Desc"))
+        }
+    }
+}

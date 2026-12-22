@@ -1,0 +1,6 @@
+{
+  "name": "درع الشبكة",
+  "description": "تطبيق للأمن السيبراني وحماية الشبكات: فحص حالة الاتصال وأمان الجهاز، فحص المنافذ وشهادات SSL/TLS وDNS، ومختبر تشفير وكلمات مرور وسجل فحوصات محلي.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

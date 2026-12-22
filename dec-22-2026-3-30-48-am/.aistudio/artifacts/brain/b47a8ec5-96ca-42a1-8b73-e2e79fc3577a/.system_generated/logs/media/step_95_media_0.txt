@@ -1,0 +1,764 @@
+ممتاز — سنجمّع المشروع كاملًا في مستودع واحد جاهز للرفع على GitHub، ببنية وحدات مستقلة (كل واجهة/ملف يُبنى ويُختبر منفصلًا)، مع حاويات Docker للخلفية وواجهة Flutter Web، وتصحيح نهائي لكود الجدولة من الجولة السابقة (كانت النسخة فيها أخطاء صياغة).
+
+## بنية المستودع
+
+```
+reconlab/
+├── README.md
+├── LICENSE
+├── .gitignore
+├── docker-compose.yml
+├── backend/                      # حاوية الخلفية (Dart/shelf على أي Linux)
+│   ├── Dockerfile
+│   ├── pubspec.yaml
+│   ├── scope.json
+│   ├── bin/server.dart           # نقطة الدخول + كل مسارات REST
+│   └── lib/
+│       ├── finding.dart          # موديل الثغرة
+│       ├── scoring.dart          # معادلة الأولوية P1→P4
+│       ├── tool_runner.dart      # تشغيل الأدوات + الأدلة
+│       ├── threat_intel.dart     # NVD + EPSS + KEV
+│       ├── verify.dart           # nuclei / searchsploit / msf check / sqlmap
+│       ├── msf_rpc.dart          # عميل Metasploit RPC
+│       ├── exploit_manager.dart  # بوابة الموافقة + الجلسات
+│       ├── scheduler.dart        # المجدول الدوري
+│       ├── report.dart           # HTML + PDF (Chromium headless)
+│       ├── sarif.dart            # SARIF 2.1.0
+│       └── defectdojo.dart       # الاستيراد إلى DefectDojo
+├── msf/                          # حاوية msfrpcd
+│   └── Dockerfile
+└── app/                          # تطبيق Flutter
+    ├── Dockerfile
+    ├── pubspec.yaml
+    └── lib/
+        ├── main.dart
+        ├── core/
+        │   ├── scope_guard.dart
+        │   ├── port_scanner.dart
+        │   ├── banner_grabber.dart
+        │   ├── tls_inspector.dart
+        │   ├── http_checker.dart
+        │   ├── service_detector.dart
+        │   ├── host_discovery.dart
+        │   ├── backend_client.dart
+        │   └── scope_settings.dart
+        └── ui/
+            ├── scan_screen.dart
+            ├── finding_tile.dart
+            ├── exploit_screen.dart
+            └── report_screen.dart
+```
+
+> تنبيه صريح: المستودع لا يحتوي ولا سيحتوي أي كود persistence/backdoor — كما اتفقنا، ذلك خارج نطاق ما أكتبه. كل ما يلي هو دورة الاستطلاع→التحقق→الاستغلال المصرّح→التقرير.
+
+---
+
+## 1) ملفات الجذر
+
+### `docker-compose.yml`
+
+```yaml
+services:
+  backend:
+    build: ./backend
+    ports: ["8080:8080"]
+    environment:
+      - API_TOKEN=${API_TOKEN}
+      - MSF_HOST=msf
+      - MSF_PORT=55553
+      - MSF_USER=msfuser
+      - MSF_PASS=${MSF_PASS}
+      - DD_URL=${DD_URL}
+      - DD_TOKEN=${DD_TOKEN}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL}
+    volumes:
+      - ./backend/scope.json:/app/scope.json:ro
+      - evidence:/app/evidence
+      - reports:/app/reports
+    depends_on: [msf]
+
+  msf:
+    build: ./msf
+    environment:
+      - MSF_RPC_PASS=${MSF_PASS}
+    # msfrpcd يُربط داخليًا فقط؛ لا منفذ منشور على المضيف
+
+  app:
+    build: ./app
+    ports: ["8081:80"]
+    # واجهة Flutter Web — للإنتاج استخدمي flutter build web ثم nginx
+
+volumes:
+  evidence:
+  reports:
+```
+
+### `.env` (مثال، لا ترفعه أبدًا — أضفه إلى `.gitignore`)
+
+```
+API_TOKEN=ضع_رمزًا_قويًا
+MSF_PASS=ضع_كلمة_مرور_قوية
+DD_URL=https://your-defectdojo.example.com
+DD_TOKEN=
+SLACK_WEBHOOK_URL=
+```
+
+### `.gitignore`
+
+```
+.env
+backend/scope.json
+backend/evidence/
+backend/reports/
+backend/feed_cache/
+app/.dart_tool/
+app/build/
+**/__pycache__/
+```
+
+### `LICENSE` — استخدم MIT أو GPL-3.0 حسب تفضيلك، واذكر في README أن الأداة للاستخدام المصرّح به فقط.
+
+### `README.md` (هيكل مقترح)
+
+```markdown
+# ReconLab — منصة استطلاع وفحص شبكات بمعمارية فريق الاختبار
+مخصص للاختبار المصرّح به فقط. كل هدف يُفحص مرتين في scope.json (خلفية) وallowlist (واجهة).
+## التشغيل
+cp .env.example .env && docker compose up --build
+## المعمارية
+... (مخطط)
+## الترخيص والاستخدام المسؤول
+```
+
+---
+
+## 2) حاوية الخلفية
+
+### `backend/Dockerfile`
+
+```dockerfile
+FROM dart:stable AS build
+WORKDIR /app
+COPY pubspec.yaml .
+RUN dart pub get
+COPY . .
+RUN dart compile exe bin/server.dart -o /app/server
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      nmap chromium fonts-hosny-amiri ca-certificates searchsploit \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=build /app/server /app/server
+WORKDIR /app
+EXPOSE 8080
+CMD ["/app/server"]
+```
+
+> `searchsploit` متوفر في مستودعات Kali وليس Debian؛ على الحاوية Debian ثبّته يدويًا (git clone exploitdb + symlink) أو أبقِ الحاوية على أساس Kali (`kalilinux/kali-rolling` + `apt install dart nmap chromium exploitdb`). للدقة الاحترافية أرشح أساس Kali.
+
+### `backend/pubspec.yaml`
+
+```yaml
+name: recon_backend
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+dependencies:
+  shelf: ^1.4.3
+  shelf_router: ^1.1.5
+  shelf_web_socket: ^3.0.0
+  web_socket_channel: ^3.0.0
+  msgpack_dart: ^1.0.2
+  uuid: ^4.4.0
+  xml: ^6.5.0
+  crypto: ^3.0.3
+```
+
+### `backend/scope.json` (مثال — حقيقي لا يُرفع)
+
+```json
+["192.168.56.10", "lab.example.com"]
+```
+
+### `backend/lib/finding.dart`
+
+```dart
+import 'dart:convert';
+
+class Finding {
+  final String id;
+  final String scanId;
+  final String host;
+  final int? port;
+  final String source; // nmap-cpe | nuclei | manual
+
+  String title;
+  String? cve;
+  String? cpe;
+  String? description;
+  String? remediation;
+
+  double? cvss;
+  String? cvssVector;
+  String? cvssSource;
+  double? epss;
+  double? epssPercentile;
+  bool kev = false;
+  String? kevDueDate;
+
+  String confidence; // theoretical | verified | exploited
+  String severity;   // critical | high | medium | low | info
+  String status = 'open'; // open | retest_passed | remediated
+
+  final refs = <String>[];
+  final exploits = <Map<String, dynamic>>[];
+  final evidence = <Map<String, dynamic>>[];
+
+  Finding({
+    required this.id,
+    required this.scanId,
+    required this.host,
+    required this.source,
+    required this.title,
+    this.port,
+    this.confidence = 'theoretical',
+    this.severity = 'medium',
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id, 'scanId': scanId, 'host': host, 'port': port, 'source': source,
+        'title': title, 'cve': cve, 'cpe': cpe, 'description': description,
+        'remediation': remediation, 'cvss': cvss, 'cvssVector': cvssVector,
+        'cvssSource': cvssSource, 'epss': epss, 'epssPercentile': epssPercentile,
+        'kev': kev, 'kevDueDate': kevDueDate, 'confidence': confidence,
+        'severity': severity, 'status': status, 'refs': refs,
+        'exploits': exploits, 'evidence': evidence,
+      };
+
+  static String severityFromCvss(double? score, {bool kev = false}) {
+    if (kev) return 'critical';
+    if (score == null) return 'medium';
+    if (score >= 9.0) return 'critical';
+    if (score >= 7.0) return 'high';
+    if (score >= 4.0) return 'medium';
+    if (score > 0) return 'low';
+    return 'info';
+  }
+}
+```
+
+### `backend/lib/scoring.dart`
+
+```dart
+import 'finding.dart';
+
+double priorityScore(Finding f) {
+  var s = f.cvss ?? 5.0;
+  if (f.kev) s += 3.0;
+  s += (f.epss ?? 0) * 4.0;
+  if (f.confidence == 'verified') s += 1.5;
+  if (f.confidence == 'exploited') s += 2.5;
+  if (f.exploits.isNotEmpty) s += 0.5;
+  return s;
+}
+
+String priorityTier(double score) =>
+    score >= 12 ? 'P1' : score >= 10 ? 'P2' : score >= 7 ? 'P3' : 'P4';
+```
+
+### `backend/lib/tool_runner.dart`
+
+```dart
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+class ToolResult {
+  final int exitCode;
+  final String stdout;
+  final String stderr;
+  ToolResult(this.exitCode, this.stdout, this.stderr);
+}
+
+Future<bool> toolAvailable(String exe) async =>
+    (await Process.run('which', [exe]).catchError((_) => ProcessResult(0, 1, '', ''))).exitCode == 0;
+
+Future<ToolResult> runTool(
+  String exe,
+  List<String> args, {
+  void Function(String line)? onLine,
+  void Function(String line)? onErrLine,
+  Duration timeout = const Duration(minutes: 30),
+}) async {
+  final proc = await Process.start(exe, args);
+  final out = StringBuffer();
+  final err = StringBuffer();
+
+  final outDone = proc.stdout
+      .transform(utf8.decoder)
+      .transform(const LineSplitter())
+      .listen((l) { out.writeln(l); onLine?.call(l); }).asFuture<void>();
+  final errDone = proc.stderr
+      .transform(utf8.decoder)
+      .transform(const LineSplitter())
+      .listen((l) { err.writeln(l); onErrLine?.call(l); }).asFuture<void>();
+
+  final code = await proc.exitCode.timeout(timeout, onTimeout: () { proc.kill(); return -1; });
+  await Future.wait([outDone.catchError((_) {}), errDone.catchError((_) {})]);
+  return ToolResult(code, out.toString(), err.toString());
+}
+```
+
+### `backend/lib/threat_intel.dart`
+
+*(كما في الجولة السابقة بلا تغيير — النسخة الكاملة أعلاه: `loadKev`, `cveIntel`, `cvesForCpe`, `epss`, `toCpe23`, `isKev` مع throttle NVD وحدود 5/30s بدون مفتاح.)* أنسخ الملف نفسه من الرسالة السابقة كما هو.
+
+### `backend/lib/verify.dart`
+
+كما سبق: `verifyWithNuclei`, `lookupExploits`, `msfCheck`, `verifySqli` مع تسجيل الأدلة (command + exitCode + sha256 + ts) و`_evidence` المشتركة — انسخه حرفيًا من الجولة السابقة.
+
+### `backend/lib/msf_rpc.dart`
+
+كما سبق (msgpack، auth.login، module.search/info/run، session.list/shell_read/shell_write/stop، job.list) — انسخه حرفيًا من الجولة السابقة.
+
+### `backend/lib/exploit_manager.dart`
+
+كما سبق: `requestApproval` (يرفض غير verified، يحجب الحقول الحساسة، يختم الدليل)، `runApproved`، `_startSessionPolling`، `killSession`.
+
+### `backend/lib/scheduler.dart` — النسخة المصحّحة والنهائية
+
+```dart
+import 'dart:async';
+
+/// جدولة زمنية بمناطق تكرار (slots): مرة واحدة لكل فترة، آمنة مع إعادة التشغيل.
+class ScanSchedule {
+  final String id;
+  final String target;
+  final String profile;
+  final String kind; // minutes | hours | daily | weekly
+  final int every;   // لـ minutes/hours
+  final int hour;    // لـ daily/weekly
+  final int minute;
+  final int weekday; // 1=الاثنين … 7=الأحد
+  final bool alertOnNewCritical;
+  final bool alertOnNewKev;
+
+  ScanSchedule({
+    required this.id,
+    required this.target,
+    required this.profile,
+    required this.kind,
+    this.every = 0,
+    this.hour = 0,
+    this.minute = 0,
+    this.weekday = 1,
+    this.alertOnNewCritical = true,
+    this.alertOnNewKev = true,
+  });
+
+  /// منطقة التكرار الحالية — المفتاح المنطقي لـ "المرة الواحدة"
+  String slotFor(DateTime now) {
+    final n = now.toUtc();
+    return switch (kind) {
+      'minutes' => '$id:${n.millisecondsSinceEpoch ~/ (every * 60 * 1000)}',
+      'hours'   => '$id:${n.millisecondsSinceEpoch ~/ (every * 3600 * 1000)}',
+      'daily'   => '$id:${n.year}-${n.month}-${n.day}',
+      'weekly'  => '$id:${n.year}-W${((n.difference(DateTime(n.year, 1, 1)).inDays + n.weekday - 1) ~/ 7) + 1}',
+      _ => throw ArgumentError('kind غير صالح: $kind'),
+    };
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id, 'target': target, 'profile': profile, 'kind': kind,
+        'every': every, 'hour': hour, 'minute': minute, 'weekday': weekday,
+        'alertOnNewCritical': alertOnNewCritical, 'alertOnNewKev': alertOnNewKev,
+      };
+
+  static ScanSchedule fromJson(Map<String, dynamic> j) => ScanSchedule(
+        id: j['id'] as String,
+        target: j['target'] as String,
+        profile: j['profile'] as String,
+        kind: j['kind'] as String,
+        every: (j['every'] as num?)?.toInt() ?? 0,
+        hour: (j['hour'] as num?)?.toInt() ?? 0,
+        minute: (j['minute'] as num?)?.toInt() ?? 0,
+        weekday: (j['weekday'] as num?)?.toInt() ?? 1,
+        alertOnNewCritical: j['alertOnNewCritical'] as bool? ?? true,
+        alertOnNewKev: j['alertOnNewKev'] as bool? ?? true,
+      );
+}
+
+class SchedulerLoop {
+  final Map<String, ScanSchedule> schedules;
+  final Map<String, String> lastRunPerSlot = {};
+  final Map<String, Map<String, dynamic>> stateByTarget = {}; // target → {cve: confidence}
+  final Future<String> Function(String target, String profile) startScan;
+  final Future<Map<String, dynamic>?> Function(String scanId) waitForCompletion;
+  final List<Map<String, dynamic>> Function(String scanId) findingsOf;
+  final Future<void> Function(String target, String message) notify;
+
+  Timer? _timer;
+  SchedulerLoop({
+    required this.schedules,
+    required this.startScan,
+    required this.waitForCompletion,
+    required this.findingsOf,
+    required this.notify,
+  });
+
+  void start() {
+    _timer?.cancel();
+    _timer = Timer.periodic(const Duration(seconds: 30), (_) => tick());
+  }
+
+  void stop() => _timer?.cancel();
+
+  Future<void> tick() async {
+    final now = DateTime.now().toUtc();
+    for (final s in schedules.values) {
+      final slot = s.slotFor(now);
+      if (lastRunPerSlot[slot] != null) continue;
+
+      // استحقاق؟ minutes/hours: دائمًا عند فتح slot جديد.
+      // daily/weekly: الفترة تفتح عند الساعة المحددة فقط.
+      final due = switch (s.kind) {
+        'minutes' || 'hours' => true,
+        'daily'   => now.hour == s.hour && now.minute < 30, // نافذة 30 دقيقة تغطي فترة المؤقّت
+        'weekly'  => now.weekday == s.weekday && now.hour == s.hour && now.minute < 30,
+        _ => false,
+      };
+      if (!due) continue;
+
+      lastRunPerSlot[slot] = now.toIso8601String();
+      try {
+        final scanId = await startScan(s.target, s.profile);
+        final result = await waitForCompletion(scanId);
+        if (result != null) await _diff(s, scanId);
+      } catch (e) {
+        await notify(s.target, '⚠️ فشل مسح مجدول: $e');
+      }
+    }
+  }
+
+  Future<void> _diff(ScanSchedule s, String scanId) async {
+    final old = stateByTarget[s.target] ?? {};
+    final curr = <String, String>{};
+
+    for (final f in findingsOf(scanId)) {
+      final key = (f['cve'] ?? f['id']) as String;
+      final conf = f['confidence'] as String;
+      curr[key] = conf;
+
+      if (!old.containsKey(key)) {
+        final sev = f['severity'] as String;
+        if (s.alertOnNewKev && f['kev'] == true) {
+          await notify(s.target, '🚨 ${f['cve']} جديد ومدرج في KEV');
+        } else if (s.alertOnNewCritical && (sev == 'critical' || (f['cvss'] as num? ?? 0) >= 9.0)) {
+          await notify(s.target, '🚨 ${f['cve']} جديد — critical');
+        }
+      } else if (old[key] == 'theoretical' && conf != 'theoretical') {
+        await notify(s.target, '🔎 $key ارتقى إلى ${f['confidence']}');
+      }
+    }
+
+    for (final k in old.keys.where((k) => !curr.containsKey(k))) {
+      await notify(s.target, '✅ $k لم يعد يُرصد — إغلاق تلقائي');
+    }
+    stateByTarget[s.target] = curr;
+  }
+}
+```
+
+### `backend/lib/report.dart`، `sarif.dart`، `defectdojo.dart`
+
+كما في الجولة السابقة حرفيًا (HTML/Arabic/RTL + Chromium headless، SARIF 2.1.0 مع partialFingerprints، وmultipart import-scan مع `auto_create_context=true`) — انسخها من الرسالة السابقة.
+
+### `backend/bin/server.dart` — نقطة الدخول الموحّدة
+
+```dart
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:recon_backend/exploit_manager.dart';
+import 'package:recon_backend/finding.dart';
+import 'package:recon_backend/msf_rpc.dart';
+import 'package:recon_backend/scheduler.dart';
+import 'package:recon_backend/threat_intel.dart';
+import 'package:recon_backend/verify.dart';
+import 'package:recon_backend/report.dart';
+import 'package:recon_backend/sarif.dart';
+import 'package:recon_backend/defectdojo.dart';
+import 'package:recon_backend/scoring.dart';
+import 'package:recon_backend/tool_runner.dart';
+
+import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
+import 'package:shelf_router/shelf_router.dart';
+import 'package:uuid/uuid.dart';
+import 'package:xml/xml.dart';
+
+const jsonHeaders = {'content-type': 'application/json; charset=utf-8'};
+const apiToken = String.fromEnvironment('API_TOKEN', defaultValue: 'change-me');
+const profiles = {'quick_tcp','service','full_tcp','subdomains','web_recon','web_vuln','cve_intel'};
+final targetRe = RegExp(r'^[A-Za-z0-9][A-Za-z0-9.-]*$');
+
+final jobs = <String, ScanJob>{};
+final scanFindings = <String, List<Finding>>{};
+final findIndex = <String, Finding>{};
+final schedules = <String, ScanSchedule>{};
+final controllers = <String, StreamController<Map<String, dynamic>>>{};
+late MsfRpc msfRpc;
+late ExploitManager exploitMgr;
+late ThreatIntel ti;
+late SchedulerLoop schedulerLoop;
+late Set<String> allowedTargets;
+late Directory reportsDir;
+
+// ScanJob + emit + runProfile كما في الجولات السابقة
+// (nmapStage/subdomainStage/webReconStage/webVulnStage/intelFromNmap)
+
+Future<void> main() async {
+  final port = int.parse(Platform.environment['PORT'] ?? '8080');
+  final scopeFile = File('scope.json');
+  allowedTargets = scopeFile.existsSync()
+      ? (jsonDecode(scopeFile.readAsStringSync()) as List).cast<String>().toSet()
+      : <String>{};
+  reportsDir = Directory('reports')..createSync(recursive: true);
+
+  ti = ThreatIntel(nvdKey: Platform.environment['NVD_KEY']);
+  await ti.loadKev();
+
+  msfRpc = MsfRpc(
+    host: Platform.environment['MSF_HOST'] ?? '127.0.0.1',
+    port: int.parse(Platform.environment['MSF_PORT'] ?? '55553'),
+    username: Platform.environment['MSF_USER'] ?? 'msfuser',
+    password: Platform.environment['MSF_PASS'] ?? '',
+  );
+  try { await msfRpc.connect(); } catch (e) {
+    stderr.writeln('msfrpcd غير متاح الآن: $e — مسارات الاستغلال معطّلة حتى الاتصال');
+  }
+  exploitMgr = ExploitManager(msf: msfRpc, evidenceRoot: Directory('evidence'));
+
+  schedulerLoop = SchedulerLoop(
+    schedules: schedules,
+    startScan: (t, p) async => (await enqueueScan(t, p))['scanId'] as String,
+    waitForCompletion: (id) async {
+      while (jobs[id]?.status == 'running' || jobs[id]?.status == 'queued') {
+        await Future.delayed(const Duration(seconds: 10));
+      }
+      return jobs[id]?.toJson(includeResult: true);
+    },
+    findingsOf: (id) => scanFindings[id]!.map((f) => f.toJson()).toList(),
+    notify: notifyTarget,
+  );
+  schedulerLoop.start();
+
+  final router = Router();
+  // ── الفحص ──
+  router.post('/api/v1/scans', (Request req) => enqueueScanFromRequest(req));
+  router.get('/api/v1/scans/<id>', (Request req, String id) { /* كما سبق */ });
+  router.all('/ws/scans/<id>', (Request req, String id) { /* WebSocket كما سبق */ });
+
+  // ── الثغرات والتحقق والاستغلال ──
+  router.post('/api/v1/scans/<scanId>/findings/<fid>/verify', (Request req, String s, String f) async { /* كما سبق */ });
+  router.post('/api/v1/findings/<fid>/exploit/request', (Request req, String fid) async { /* كما سبق */ });
+  router.post('/api/v1/exploit/<approvalId>/run', (Request req, String approvalId) async { /* كما سبق */ });
+  router.get('/api/v1/scans/<scanId>/sessions', (Request req, String scanId) async { /* كما سبق */ });
+  router.post('/api/v1/sessions/<sid>/cmd', (Request req, String sid) async { /* كما سبق */ });
+  router.delete('/api/v1/sessions/<sid>', (Request req, String sid) async { /* كما سبق */ });
+
+  // ── الجدولة ──
+  router.get('/api/v1/schedules', (Request req) =>
+      Response.ok(jsonEncode(schedules.values.map((s) => s.toJson()).toList()), headers: jsonHeaders));
+  router.post('/api/v1/schedules', (Request req) async {
+    final b = jsonDecode(await req.readAsString()) as Map<String, dynamic>;
+    final s = ScanSchedule.fromJson(b);
+    if (!allowedTargets.contains(s.target)) {
+      return Response(403, body: jsonEncode({'error': 'target خارج scope.json'}), headers: jsonHeaders);
+    }
+    schedules[s.id] = s;
+    return Response(201, body: jsonEncode(s.toJson()), headers: jsonHeaders);
+  });
+  router.delete('/api/v1/schedules/<id>', (Request req, String id) =>
+      schedules.remove(id) != null
+          ? Response.ok(jsonEncode({'deleted': id}), headers: jsonHeaders)
+          : Response.notFound(jsonEncode({'error': 'not found'})));
+
+  // ── التقارير ──
+  router.get('/api/v1/scans/<id>/report.html', (Request req, String id) { /* كما سبق */ });
+  router.get('/api/v1/scans/<id>/report.sarif', (Request req, String id) { /* كما سبق */ });
+  router.get('/api/v1/scans/<id>/report.pdf', (Request req, String id) async { /* كما سبق */ });
+  router.post('/api/v1/scans/<id>/export/defectdojo', (Request req, String id) async { /* كما سبق */ });
+
+  final handler = const Pipeline().addMiddleware(_auth()).addHandler(router.call);
+  final server = await shelf_io.serve(handler, InternetAddress.anyIPv4, port);
+  stdout.writeln('ReconLab backend: http://${server.address.host}:${server.port}');
+  stdout.writeln('scope=$allowedTargets profiles=${profiles.toList()}');
+}
+
+Middleware _auth() => (inner) => (req) async {
+      final p = req.url.path;
+      if ((p.startsWith('api/') || p.startsWith('ws/')) &&
+          req.headers['authorization'] != 'Bearer $apiToken') {
+        return Response(401, body: jsonEncode({'error': 'unauthorized'}), headers: jsonHeaders);
+      }
+      return inner(req);
+    };
+
+Future<void> notifyTarget(String target, String msg) async {
+  final url = Platform.environment['SLACK_WEBHOOK_URL'];
+  if (url == null || url.isEmpty) return;
+  final c = HttpClient();
+  try {
+    final r = await c.postUrl(Uri.parse(url));
+    r.headers.contentType = ContentType.json;
+    r.write(jsonEncode({'text': '[$target] $msg'}));
+    await r.close();
+  } finally {
+    c.close();
+  }
+}
+```
+
+(الدوال المساعدة `enqueueScan`, `ScanJob`, المراحل، و`intelFromNmap` من الجولات السابقة تُنقل كملفات `lib/jobs.dart` و`lib/intel.dart` — نفس الكود كما أعطيته سابقًا.)
+
+### `msf/Dockerfile`
+
+```dockerfile
+FROM kalilinux/kali-rolling
+RUN apt-get update && apt-get install -y --no-install-recommends metasploit-framework \
+ && rm -rf /var/lib/apt/lists/*
+ENV MSF_RPC_PASS=${MSF_RPC_PASS}
+CMD msfrpcd -U msfuser -P "$MSF_RPC_PASS" -S -p 55553 -a 0.0.0.0 -f
+```
+
+> في الإنتاج، ربط msfrpcd على `0.0.0.0` داخل شبكة docker-compose الداخلية فقط (بلا منفذ منشور على المضيف) مقبول لأن الشبكة معزولة؛ لا تُطلقه كذلك على واجهة مكشوفة.
+
+---
+
+## 3) حاوية التطبيق
+
+### `app/Dockerfile` (Flutter Web)
+
+```dockerfile
+FROM ghcr.io/cirruslabs/flutter:stable AS build
+WORKDIR /src
+COPY pubspec.yaml .
+RUN flutter pub get
+COPY . .
+RUN flutter build web --release
+
+FROM nginx:alpine
+COPY --from=build /src/build/web /usr/share/nginx/html
+EXPOSE 80
+```
+
+### `app/pubspec.yaml`
+
+```yaml
+name: reconlab_app
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+dependencies:
+  flutter: { sdk: flutter }
+  web_socket_channel: ^3.0.0
+  http: ^1.2.0
+  path_provider: ^2.1.0
+  shared_preferences: ^2.2.0
+  pdf: ^3.11.0
+  printing: ^5.13.0
+  share_plus: ^9.0.0
+```
+
+### `app/lib/` — كل الملفات كما في الجولات السابقة
+
+انسخ حرفيًا من الرسائل السابقة (هي المرجع النهائي):
+- `core/scope_guard.dart`, `core/port_scanner.dart`, `core/banner_grabber.dart`, `core/tls_inspector.dart`, `core/http_checker.dart`, `core/service_detector.dart`, `core/host_discovery.dart`
+- `core/backend_client.dart` + امتداد `ReportApi` (`downloadReport`, `importToDefectDojo`)
+- `core/scope_settings.dart`
+- `ui/scan_screen.dart`, `ui/finding_tile.dart`, `ui/exploit_screen.dart`, `ui/report_screen.dart`
+- و`main.dart` يجمعها:
+
+```dart
+import 'package:flutter/material.dart';
+import 'ui/scan_screen.dart';
+import 'ui/report_screen.dart';
+import 'core/scope_settings.dart';
+
+void main() => runApp(const ReconLabApp());
+
+class ReconLabApp extends StatelessWidget {
+  const ReconLabApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+        title: 'ReconLab',
+        theme: ThemeData.dark(useMaterial3: true),
+        home: const HomeShell(),
+      );
+}
+
+class HomeShell extends StatefulWidget { const HomeShell({super.key}); 
+  @override State<HomeShell> createState() => _HomeShellState(); }
+
+class _HomeShellState extends State<HomeShell> {
+  int _tab = 0;
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        body: _tab == 0 ? const ScanScreen() : const ReportScreenStub(),
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: _tab,
+          onDestinationSelected: (i) => setState(() => _tab = i),
+          destinations: const [
+            NavigationDestination(icon: Icon(Icons.radar), label: 'فحص'),
+            NavigationDestination(icon: Icon(Icons.description), label: 'تقارير'),
+            NavigationDestination(icon: Icon(Icons.settings), label: 'النطاق'),
+          ],
+        ),
+      );
+}
+```
+
+---
+
+## 4) تقسيم البناء المستقل على GitHub (CI)
+
+### `.github/workflows/ci.yml`
+
+```yaml
+name: CI
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: backend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - run: dart pub get
+      - run: dart analyze
+  app:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: app } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter build web --release
+  containers:
+    runs-on: ubuntu-latest
+    needs: [backend, app]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config
+```
+
+بهذا كل وحدة لها اختبار تحليل وبناء مستقل، وأي تعديل على واجهة لا يعيد بناء الخلفية والعكس.
+
+---
+
+## خلاصة مهمة قبل الرفع
+
+1. أضِف `.env` و`scope.json` و`evidence/` و`reports/` إلى `.gitignore` فورًا — تسريب scope أو رمز الوصول هو أخطر ثغرة في المشروع نفسه.
+2. أبقِ msfrpcd داخل الشبكة الداخلية للـ compose بلا منفذ منشور.
+3. وثّق في README أن الاستخدام للمختبر المصرّح به فقط، وأدرج ملف تفويض في المستودع إذا كانت المنصة تطلب ذلك.

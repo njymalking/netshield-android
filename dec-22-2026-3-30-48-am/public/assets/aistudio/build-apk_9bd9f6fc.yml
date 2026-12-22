@@ -1,0 +1,87 @@
+name: NetShield Android CI and APK Build
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.parallel=true
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install Android API 37 components
+        run: |
+          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "platform-tools"
+          yes | sdkmanager --licenses >/dev/null || true
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Prepare debug keystore
+        run: |
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias androiddebugkey \
+            -keypass android \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Run Core tests, Desktop compilation, and Android unit tests
+        run: gradle :forensics-core:test :forensics-desktop:compileKotlin :app:testDebugUnitTest --no-daemon
+
+      - name: Build Debug APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Prepare disposable CI-only release signing key
+        run: |
+          keytool -genkeypair -v \
+            -keystore ci-release-test.jks \
+            -storepass ci-only-not-for-distribution \
+            -alias upload \
+            -keypass ci-only-not-for-distribution \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=NetShield CI Test,O=NetShield,C=US"
+          echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/ci-release-test.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=ci-only-not-for-distribution" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=upload" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=ci-only-not-for-distribution" >> "$GITHUB_ENV"
+
+      - name: Build R8-minified CI test-signed Release APK (not for store distribution)
+        run: gradle :app:assembleRelease --no-daemon
+
+      - name: Upload APK and R8 mapping artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-Stage14-APKs
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: error
+          retention-days: 14
