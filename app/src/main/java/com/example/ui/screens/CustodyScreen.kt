@@ -113,9 +113,8 @@ fun CustodyScreen(
     var saving by remember { mutableStateOf(false) }
     var exportMessage by remember { mutableStateOf<String?>(null) }
     var exportError by remember { mutableStateOf<String?>(null) }
-    val saveJson = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
+    var exportFormat by rememberSaveable { mutableStateOf("json") }
+    val handleSave: (android.net.Uri?) -> Unit = { uri ->
         pickerPending = false
         val payload = uiState.exportedJson
         if (uri == null || payload == null) {
@@ -126,7 +125,7 @@ fun CustodyScreen(
             exportScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val bytes = payload.toByteArray(Charsets.UTF_8)
+                        val bytes = com.example.data.forensics.CustodyDocumentExporter.render(payload, exportFormat)
                         val resolver = context.contentResolver
                         val digest = MessageDigest.getInstance("SHA-256")
                         val expected = digest.digest(bytes)
@@ -150,7 +149,7 @@ fun CustodyScreen(
                             throw IOException("بصمة الملف المحفوظ غير مطابقة")
                         }
                     }
-                    exportMessage = "تم حفظ سجل JSON والتحقق من سلامة الملف."
+                    exportMessage = "تم حفظ تقرير الحيازة والتحقق من سلامة الملف."
                     exportError = null
                 } catch (e: CancellationException) {
                     throw e
@@ -163,13 +162,22 @@ fun CustodyScreen(
             }
         }
     }
+    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), handleSave)
+    val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"), handleSave)
+    val saveDocx = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), handleSave)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), handleSave)
     LaunchedEffect(uiState.exportedJson, pickerPending, saving) {
         if (uiState.exportedJson != null && !pickerPending && !saving) {
             exportMessage = null
             exportError = null
             pickerPending = true
             try {
-                saveJson.launch("NetShield-custody.json")
+                when (exportFormat) {
+                    "pdf" -> savePdf.launch("NetShield-custody.pdf")
+                    "docx" -> saveDocx.launch("NetShield-custody.docx")
+                    "zip" -> saveZip.launch("NetShield-custody.zip")
+                    else -> saveJson.launch("NetShield-custody.json")
+                }
             } catch (e: Exception) {
                 pickerPending = false
                 exportError = "تعذر فتح واجهة حفظ الملف: ${e.message ?: e.javaClass.simpleName}"
@@ -317,7 +325,7 @@ fun CustodyScreen(
                                     Text("توقيع Keystore", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
-                                    onClick = { onExportJson(uiState.selectedCaseFilterId) },
+                                    onClick = { exportFormat = "json"; onExportJson(uiState.selectedCaseFilterId) },
                                     enabled = events.isNotEmpty() && !pickerPending && !saving && uiState.exportedJson == null,
                                     modifier = Modifier
                                         .weight(1f)
@@ -328,6 +336,13 @@ fun CustodyScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("تصدير JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                            }
+                            listOf("pdf" to "تقرير الحيازة PDF", "docx" to "تقرير الحيازة Word", "zip" to "حزمة التقارير ZIP").forEach { (format, label) ->
+                                OutlinedButton(
+                                    onClick = { exportFormat = format; onExportJson(uiState.selectedCaseFilterId) },
+                                    enabled = events.isNotEmpty() && !pickerPending && !saving && uiState.exportedJson == null,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(label) }
                             }
                         }
                     }
