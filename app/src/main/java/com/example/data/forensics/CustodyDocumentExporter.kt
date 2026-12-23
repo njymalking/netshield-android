@@ -127,8 +127,33 @@ object CustodyDocumentExporter {
         .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private fun docx(lines: List<String>): ByteArray {
-        val body = lines.joinToString("") { line ->
-            "<w:p><w:pPr><w:bidi/><w:jc w:val=\"right\"/></w:pPr><w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">${xml(line)}</w:t></w:r></w:p>"
+        fun paragraph(line: String, heading: Boolean = false, ltr: Boolean = false): String {
+            val size = if (heading) 30 else 22
+            val direction = if (ltr) "<w:jc w:val=\"left\"/>" else "<w:bidi/><w:jc w:val=\"right\"/>"
+            val emphasis = if (heading) "<w:b/><w:bCs/>" else ""
+            val keep = if (heading) "<w:keepNext/>" else ""
+            return """<w:p><w:pPr>$keep<w:spacing w:after="80"/>$direction</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "" else "<w:rtl/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
+        }
+        val body = buildString {
+            var inTable = false
+            fun closeTable() { if (inTable) { append("</w:tbl>"); inTable = false } }
+            for (line in lines) {
+                if (line.startsWith("الحدث رقم ")) {
+                    closeTable()
+                    append(paragraph(line, heading = true))
+                    append("""<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
+                    inTable = true
+                } else if (inTable && line.contains(": ")) {
+                    val label = line.substringBefore(": ")
+                    val value = line.substringAfter(": ")
+                    val technical = label.contains("بصمة") || label.contains("البصمة") || label.contains("UTC")
+                    append("""<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
+                } else {
+                    closeTable()
+                    if (line.isNotBlank()) append(paragraph(line, heading = line.startsWith("درع الشبكة")))
+                }
+            }
+            closeTable()
         }
         return archive(mapOf(
             "[Content_Types].xml" to """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""".toByteArray(),
