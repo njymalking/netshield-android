@@ -106,6 +106,9 @@ fun LazyListScope.acquisitionSectionItems(
         UsbImagingLabCard()
     }
     item {
+        UsbImageLibraryCard()
+    }
+    item {
         TermuxAcquisitionCard()
     }
 }

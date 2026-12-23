@@ -1,0 +1,140 @@
+package com.example.data.forensics.acquisition.usb
+
+import android.content.Context
+import android.net.Uri
+import android.provider.DocumentsContract
+import com.example.data.forensics.acquisition.ImageSegmentSink
+import com.example.data.forensics.acquisition.SegmentedImageExporter
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal data class SavedUsbImage(
+    val id: String,
+    val size: Long,
+    val sha256: String?,
+    val state: String,
+    val eligible: Boolean
+)
+
+/** Reads only the app-owned lab session directory; never deletes or modifies the source image. */
+internal class UsbImageLibrary(private val context: Context) {
+    private val root = File(context.filesDir, "usb_lab_images")
+    private val resolver = context.contentResolver
+
+    private fun directory(id: String): File {
+        require(UUID.fromString(id).toString() == id)
+        val dir = File(root, id)
+        require(dir.canonicalFile.parentFile == root.canonicalFile && dir.canonicalFile == dir.absoluteFile)
+        return dir
+    }
+
+    fun list(): List<SavedUsbImage> = root.listFiles().orEmpty().filter { it.isDirectory }
+        .mapNotNull { file ->
+            runCatching { inspect(file.name) }.getOrNull()
+        }.sortedByDescending { directory(it.id).lastModified() }
+
+    private fun manifest(id: String): JSONObject {
+        val file = File(directory(id), "manifest.json")
+        require(file.isFile && file.canonicalFile == file.absoluteFile && file.length() in 1..262144)
+        return JSONObject(file.readText())
+    }
+
+    private fun inspect(id: String): SavedUsbImage {
+        val dir = directory(id)
+        val img = File(dir, "image.img")
+        val partial = File(dir, "image.img.part")
+        val m = runCatching { manifest(id) }.getOrNull()
+        val size = m?.optLong("expectedBytes", -1) ?: -1
+        val sha = m?.optString("verifiedSha256")?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
+        val eligible = m != null && m.optString("schema") == "netshield-usb-lab/1" &&
+            m.optString("sessionId") == id && m.optString("state") == "COMPLETED_VERIFIED" &&
+            m.optString("imageFile") == "image.img" && size > 0 && sha != null &&
+            m.optLong("bytesWritten", -1) == size && m.optLong("bytesVerified", -1) == size &&
+            m.optString("writtenSha256").equals(sha, ignoreCase = true) &&
+            img.isFile && img.canonicalFile == img.absoluteFile && img.length() == size &&
+            !partial.exists() && !File(dir, "manifest.json.part").exists()
+        return SavedUsbImage(id, if (size >= 0) size else maxOf(img.length(), partial.length()), sha,
+            if (eligible) "RECORDED_COMPLETE" else "INCOMPLETE_OR_INVALID", eligible)
+    }
+
+    fun verify(id: String, checkActive: () -> Unit): String {
+        val s = inspect(id)
+        require(s.eligible) { "Session is incomplete or inconsistent" }
+        val actual = File(directory(id), "image.img").inputStream().use {
+            SegmentedImageExporter.hashStream(it, s.size, checkActive)
+        }
+        check(actual.equals(s.sha256, ignoreCase = true)) { "Stored image SHA-256 mismatch" }
+        return actual
+    }
+
+    /** Restrict to Android's built-in primary shared storage, never removable USB.
+     * User creates a new unique export folder; no existing document is overwritten.
+     */
+    fun export(id: String, tree: Uri, checkActive: () -> Unit, progress: (Long, Long) -> Unit): String {
+        val s = inspect(id)
+        require(s.eligible)
+        require(tree.authority == "com.android.externalstorage.documents" && DocumentsContract.isTreeUri(tree))
+        val treeId = DocumentsContract.getTreeDocumentId(tree)
+        require(treeId.startsWith("primary:")) { "Choose a folder on primary internal shared storage" }
+        checkActive()
+        val free = android.os.StatFs(android.os.Environment.getExternalStorageDirectory().absolutePath).availableBytes
+        require(free >= s.size + 64L * 1024 * 1024) { "Insufficient primary storage for a separate export copy" }
+        val originalSha = verify(id, checkActive)
+        val dir = DocumentsContract.buildDocumentUriUsingTree(tree, treeId)
+        val name = "NetShield-" + UUID.randomUUID().toString()
+        val folder = DocumentsContract.createDocument(resolver, dir, DocumentsContract.Document.MIME_TYPE_DIR, name)
+            ?: throw IOException("Cannot create new export folder")
+        fun requireName(uri: Uri, expected: String) {
+            val actual = resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            require(actual == expected) { "Provider changed the requested document name" }
+        }
+        requireName(folder, name)
+        val outputs = mutableMapOf<String, Uri>()
+        val sink = object : ImageSegmentSink {
+            override fun create(name: String): OutputStream {
+                check(name !in outputs)
+                val uri = DocumentsContract.createDocument(resolver, folder, "application/octet-stream", name)
+                    ?: throw IOException("Cannot create segment")
+                requireName(uri, name)
+                outputs[name] = uri
+                return resolver.openOutputStream(uri, "wt") ?: throw IOException("Cannot open segment")
+            }
+            override fun reopen(name: String): InputStream =
+                resolver.openInputStream(outputs.getValue(name)) ?: throw IOException("Cannot read saved segment")
+        }
+        val result = File(directory(id), "image.img").inputStream().use {
+            SegmentedImageExporter.export(it, s.size, originalSha, sink, checkActive = checkActive,
+                progress = { count -> progress(count, s.size) })
+        }
+        checkActive()
+        val segments = JSONArray()
+        result.segments.forEach { p ->
+            segments.put(JSONObject().put("name", p.name).put("offset", p.offset)
+                .put("size", p.size).put("sha256", p.sha256))
+        }
+        val metadata = JSONObject().put("schema", "netshield-segmented-image/1")
+            .put("sessionId", id).put("exportedAtEpochMs", System.currentTimeMillis())
+            .put("size", result.size).put("sha256", result.sha256)
+            .put("segments", segments).put("originalManifest", manifest(id))
+            .put("labOnly", true).toString(2).toByteArray(Charsets.UTF_8)
+        // Manifest is created last. Its existence alone is not proof of completeness.
+        val manifestUri = DocumentsContract.createDocument(resolver, folder, "application/json", "export-manifest.json")
+            ?: throw IOException("Cannot create export manifest")
+        requireName(manifestUri, "export-manifest.json")
+        resolver.openOutputStream(manifestUri, "wt")?.use { it.write(metadata) }
+            ?: throw IOException("Cannot save export manifest")
+        val expected = java.security.MessageDigest.getInstance("SHA-256").digest(metadata)
+            .joinToString("") { "%02x".format(it) }
+        val actual = resolver.openInputStream(manifestUri)?.use {
+            SegmentedImageExporter.hashStream(it, metadata.size.toLong(), checkActive)
+        } ?: throw IOException("Cannot verify export manifest")
+        check(actual == expected) { "Export manifest verification failed" }
+        return name
+    }
+}

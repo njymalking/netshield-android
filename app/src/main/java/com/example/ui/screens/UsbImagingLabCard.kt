@@ -81,7 +81,7 @@ internal fun UsbImagingLabCard() {
     Card(modifier = Modifier.fillMaxWidth().testTag("usb_imaging_lab_card")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("تصوير USB — مختبر تجريبي", style = MaterialTheme.typography.titleMedium)
-            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة، بحد 8 GiB. التصدير والاستئناف غير متاحين في هذه المرحلة.",
+            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة، بحد 8 GiB. التصدير متاح من مكتبة الصور، والاستئناف غير متاح حالياً.",
                 style = MaterialTheme.typography.bodySmall)
             Text("لا تخرج من هذه الشاشة أثناء العمل؛ الإلغاء تعاوني وقد يتأخر حتى انتهاء طلب USB.",
                 style = MaterialTheme.typography.bodySmall)
