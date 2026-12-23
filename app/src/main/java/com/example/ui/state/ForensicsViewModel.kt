@@ -752,7 +752,13 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
             val res = withContext(Dispatchers.IO) {
                 ZipEvidenceInspector.extractEntryBytesUri(ctx, Uri.parse(uriStr), entry.rawName).map { (bytes, note) ->
                     val statusNote = when (entry.integrity) {
-                        com.example.data.forensics.ZipEntryIntegrity.VERIFIED -> "$note (بصمة SHA-256 مطابقة لـ manifest.json)"
+                        com.example.data.forensics.ZipEntryIntegrity.VERIFIED -> {
+                            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                                .joinToString("") { "%02x".format(it) }
+                            if (bytes.size.toLong() == entry.sizeBytes && hash.equals(entry.manifestSha256, true))
+                                "$note (بصمة المحتوى المستخرج مطابقة للسجل)"
+                            else "$note — لم يثبت تطابق المحتوى المستخرج بالكامل مع السجل."
+                        }
                         com.example.data.forensics.ZipEntryIntegrity.MISMATCH -> "تحذير: بصمة SHA-256 لا تطابق manifest.json! $note"
                         com.example.data.forensics.ZipEntryIntegrity.UNLISTED -> "ملف غير مدرج في manifest.json — $note"
                         com.example.data.forensics.ZipEntryIntegrity.NO_MANIFEST -> note

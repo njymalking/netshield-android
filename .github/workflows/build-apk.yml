@@ -75,8 +75,30 @@ jobs:
       - name: Run unit tests
         run: bash ci/run-gradle.sh :app:testDebugUnitTest
 
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-unit-test-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+
       - name: Build Debug APK
         run: bash ci/run-gradle.sh :app:assembleDebug
+
+      - name: Prepare validation fixtures and APK checksum
+        run: |
+          python3 ci/generate-validation-fixtures.py validation-fixtures
+          sha256sum app/build/outputs/apk/debug/app-debug.apk > validation-fixtures/APK-SHA256.txt
+
+      - name: Upload validation fixtures
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-validation-fixtures
+          path: validation-fixtures/
+          if-no-files-found: error
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4

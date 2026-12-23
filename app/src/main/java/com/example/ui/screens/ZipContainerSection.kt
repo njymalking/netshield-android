@@ -168,7 +168,7 @@ private fun ZipManifestHeaderCard(report: ZipContainerReport) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(
             1.dp,
-            if (report.hasManifest && report.mismatchCount == 0 && report.missingFromArchive.isEmpty()) {
+            if (report.contentsMatchManifest) {
                 CyberEmerald.copy(alpha = 0.45f)
             } else {
                 CyberAmber.copy(alpha = 0.45f)
@@ -191,8 +191,8 @@ private fun ZipManifestHeaderCard(report: ZipContainerReport) {
                     )
                 }
                 SeverityPill(
-                    text = if (report.hasManifest) "موثّق" else "بدون manifest",
-                    severity = if (report.hasManifest) CheckSeverity.PASS else CheckSeverity.WARN
+                    text = if (report.contentsMatchManifest) "المحتوى مطابق للسجل" else if (report.manifestEncountered) "فحص غير مكتمل أو غير مطابق" else "بدون سجل مطابق",
+                    severity = if (report.contentsMatchManifest) CheckSeverity.PASS else CheckSeverity.WARN
                 )
             }
 
@@ -216,7 +216,7 @@ private fun ZipManifestHeaderCard(report: ZipContainerReport) {
 
             if (!report.hasManifest) {
                 Text(
-                    text = "لا يحتوي هذا الأرشيف على manifest.json — تم حساب بصمة SHA-256 لكل ملف مباشرة ويمكنك فحص أي ملف داخله.",
+                    text = "لا يوجد سجل صالح للتحقق؛ البصمات تخص الملفات المقروءة فقط.",
                     style = MaterialTheme.typography.labelSmall,
                     color = CyberAmber
                 )
