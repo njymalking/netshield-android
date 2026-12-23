@@ -103,7 +103,12 @@ internal fun UsbImageLibraryCard() {
                 HorizontalDivider()
                 Text("جلسة: ${s.id}")
                 Text("${s.size} B")
-                Text(if (s.eligible) "مكتملة حسب السجل — تحتاج إعادة تحقق" else "ناقصة أو غير متسقة — التصدير غير متاح")
+                if (s.eligible) {
+                    Text(if (s.full) "صورة كاملة للوسيط حسب السجل" else "صورة جزئية مقصودة — ليست صورة كاملة")
+                    s.sourceCapacity?.let { Text("حجم الوسيط: $it B") }
+                    s.capturedBlocks?.let { Text("LBA 0..${it - 1}") }
+                    Text("تحتاج إعادة تحقق")
+                } else Text("ناقصة أو غير متسقة — التصدير غير متاح")
                 s.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
                 OutlinedButton(enabled = !busy && pending == null && s.eligible, onClick = {
                     operation { check -> "البصمة المطابقة: ${library.verify(s.id, check)}" }

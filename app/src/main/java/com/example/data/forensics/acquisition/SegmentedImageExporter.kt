@@ -26,9 +26,11 @@ internal object SegmentedImageExporter {
         sink: ImageSegmentSink,
         partSize: Long = DEFAULT_PART_SIZE,
         checkActive: () -> Unit = {},
-        progress: (Long) -> Unit = {}
+        progress: (Long) -> Unit = {},
+        baseName: String = "image.img"
     ): SegmentedImage {
         require(expectedSize > 0 && partSize > 0)
+        require(baseName == "image.img" || baseName == "range.img")
         require(expectedSha.matches(Regex("[a-fA-F0-9]{64}")))
         val count = (expectedSize - 1) / partSize + 1
         require(count <= MAX_PARTS)
@@ -38,7 +40,7 @@ internal object SegmentedImageExporter {
         var total = 0L
         while (total < expectedSize) {
             checkActive()
-            val name = if (count == 1L) "image.img" else String.format(Locale.US, "image.img.%04d", parts.size + 1)
+            val name = if (count == 1L) baseName else String.format(Locale.US, "%s.%04d", baseName, parts.size + 1)
             val offset = total
             val length = minOf(partSize, expectedSize - total)
             val digest = MessageDigest.getInstance("SHA-256")

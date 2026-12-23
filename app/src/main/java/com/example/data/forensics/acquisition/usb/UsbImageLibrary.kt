@@ -20,7 +20,11 @@ internal data class SavedUsbImage(
     val size: Long,
     val sha256: String?,
     val state: String,
-    val eligible: Boolean
+    val eligible: Boolean,
+    val full: Boolean = true,
+    val sourceCapacity: Long? = null,
+    val filename: String = "image.img",
+    val capturedBlocks: Long? = null
 )
 
 /** Reads only the app-owned lab session directory; never deletes or modifies the source image. */
@@ -48,26 +52,42 @@ internal class UsbImageLibrary(private val context: Context) {
 
     private fun inspect(id: String): SavedUsbImage {
         val dir = directory(id)
-        val img = File(dir, "image.img")
-        val partial = File(dir, "image.img.part")
         val m = runCatching { manifest(id) }.getOrNull()
         val size = m?.optLong("expectedBytes", -1) ?: -1
         val sha = m?.optString("verifiedSha256")?.takeIf { it.matches(Regex("[a-fA-F0-9]{64}")) }
-        val eligible = m != null && m.optString("schema") == "netshield-usb-lab/1" &&
+        val legacy = m?.optString("schema") == "netshield-usb-lab/1"
+        val full = legacy || m?.optString("captureScope") == "FULL"
+        val name = if (full) "image.img" else "range.img"
+        val img = File(dir, name)
+        val partial = File(dir, "$name.part")
+        val capacity = if (legacy) size else m?.optLong("sourceCapacityBytes", -1) ?: -1
+        val blocks = m?.optLong("capturedBlockCount", -1) ?: -1
+        val validScope = if (legacy) size in 1L..(8L * 1024 * 1024 * 1024) else runCatching {
+            require(m != null && m.getString("schema") == "netshield-usb-lab/2")
+            val geometry = UsbGeometry(m.getLong("blockCount"), m.getInt("blockSize"))
+            val plan = UsbCapturePlan(geometry, blocks)
+            require(m.getLong("startLba") == 0L && capacity == geometry.sizeBytes && size == plan.bytes)
+            require(m.getString("captureScope") == (if (plan.full) "FULL" else "PREFIX"))
+            require(plan.filename == name)
+            require(plan.full || UsbCaptureMode.entries.any { it.prefixBytes == size })
+            true
+        }.getOrDefault(false)
+        val eligible = m != null && validScope &&
             m.optString("sessionId") == id && m.optString("state") == "COMPLETED_VERIFIED" &&
-            m.optString("imageFile") == "image.img" && size > 0 && sha != null &&
+            m.optString("imageFile") == name && size > 0 && sha != null &&
             m.optLong("bytesWritten", -1) == size && m.optLong("bytesVerified", -1) == size &&
             m.optString("writtenSha256").equals(sha, ignoreCase = true) &&
             img.isFile && img.canonicalFile == img.absoluteFile && img.length() == size &&
-            !partial.exists() && !File(dir, "manifest.json.part").exists()
+            dir.list()?.toSet() == setOf(name, "manifest.json")
         return SavedUsbImage(id, if (size >= 0) size else maxOf(img.length(), partial.length()), sha,
-            if (eligible) "RECORDED_COMPLETE" else "INCOMPLETE_OR_INVALID", eligible)
+            if (eligible) "RECORDED_COMPLETE" else "INCOMPLETE_OR_INVALID", eligible, full,
+            capacity.takeIf { it > 0 }, name, blocks.takeIf { it > 0 })
     }
 
     fun verify(id: String, checkActive: () -> Unit): String {
         val s = inspect(id)
         require(s.eligible) { "Session is incomplete or inconsistent" }
-        val actual = File(directory(id), "image.img").inputStream().use {
+        val actual = File(directory(id), s.filename).inputStream().use {
             SegmentedImageExporter.hashStream(it, s.size, checkActive)
         }
         check(actual.equals(s.sha256, ignoreCase = true)) { "Stored image SHA-256 mismatch" }
@@ -78,16 +98,16 @@ internal class UsbImageLibrary(private val context: Context) {
         val dir = directory(id)
         val file = File(dir, "manifest.json")
         require(file.isFile && file.canonicalFile == file.absoluteFile && file.length() in 1L..262144L)
-        require(dir.list()?.toSet() == setOf("image.img", "manifest.json"))
         val raw = file.readBytes()
         val s = inspect(id)
         require(s.eligible && s.size in 1L..UsbImagingLab.MAX_BYTES)
         val imageHash = verify(id, checkActive)
         require(file.readBytes().contentEquals(raw))
-        require(dir.list()?.toSet() == setOf("image.img", "manifest.json"))
+        require(dir.list()?.toSet() == setOf(s.filename, "manifest.json"))
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw)
             .joinToString("") { "%02x".format(it) }
-        return VerifiedSessionManifest(raw.size.toLong(), hash, s.size, 1, true, 0, imageHash)
+        return VerifiedSessionManifest(raw.size.toLong(), hash, s.size, 1, s.full, 0, imageHash,
+            "captureScope=${if (s.full) "FULL" else "PREFIX"}; sourceCapacityBytes=${s.sourceCapacity}; startLba=0; capturedBlockCount=${s.capturedBlocks ?: "legacy"}")
     }
 
     /** Restrict to Android's built-in primary shared storage, never removable USB.
@@ -104,7 +124,7 @@ internal class UsbImageLibrary(private val context: Context) {
         require(free >= s.size + 64L * 1024 * 1024) { "Insufficient primary storage for a separate export copy" }
         val originalSha = verify(id, checkActive)
         val dir = DocumentsContract.buildDocumentUriUsingTree(tree, treeId)
-        val name = "NetShield-" + UUID.randomUUID().toString()
+        val name = (if (s.full) "NetShield-Full-" else "NetShield-Prefix-") + UUID.randomUUID().toString()
         val folder = DocumentsContract.createDocument(resolver, dir, DocumentsContract.Document.MIME_TYPE_DIR, name)
             ?: throw IOException("Cannot create new export folder")
         fun requireName(uri: Uri, expected: String) {
@@ -126,9 +146,9 @@ internal class UsbImageLibrary(private val context: Context) {
             override fun reopen(name: String): InputStream =
                 resolver.openInputStream(outputs.getValue(name)) ?: throw IOException("Cannot read saved segment")
         }
-        val result = File(directory(id), "image.img").inputStream().use {
+        val result = File(directory(id), s.filename).inputStream().use {
             SegmentedImageExporter.export(it, s.size, originalSha, sink, checkActive = checkActive,
-                progress = { count -> progress(count, s.size) })
+                progress = { count -> progress(count, s.size) }, baseName = s.filename)
         }
         checkActive()
         val segments = JSONArray()
@@ -139,6 +159,8 @@ internal class UsbImageLibrary(private val context: Context) {
         val metadata = JSONObject().put("schema", "netshield-segmented-image/1")
             .put("sessionId", id).put("exportedAtEpochMs", System.currentTimeMillis())
             .put("size", result.size).put("sha256", result.sha256)
+            .put("captureScope", if (s.full) "FULL" else "PREFIX")
+            .put("sourceCapacityBytes", s.sourceCapacity ?: JSONObject.NULL).put("startLba", 0)
             .put("segments", segments).put("originalManifest", manifest(id))
             .put("labOnly", true).toString(2).toByteArray(Charsets.UTF_8)
         // Manifest is created last. Its existence alone is not proof of completeness.

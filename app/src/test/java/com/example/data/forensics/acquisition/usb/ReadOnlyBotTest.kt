@@ -83,4 +83,23 @@ class ReadOnlyBotTest {
         assertThrows(IllegalArgumentException::class.java) { bot.read(geometry, 0, 33) }
         assertEquals(2, transport.commands.size)
     }
+    @Test fun boundedPrefixDoesNotReadBeyondSelectedLba() {
+        val transport = FakeTransport(last = 100)
+        val bot = ReadOnlyBot(transport)
+        val geometry = bot.probe()
+        val stream = UsbReadStream(bot, geometry, 33)
+        stream.use {
+            assertEquals(33 * 512, it.readBytes().size)
+            assertEquals(-1, it.read())
+        }
+        val reads = transport.commands.filter { (it[15].toInt() and 0xff) == 0x28 }
+        assertEquals(2, reads.size)
+        val first = ByteBuffer.wrap(reads[0]).order(ByteOrder.BIG_ENDIAN)
+        val second = ByteBuffer.wrap(reads[1]).order(ByteOrder.BIG_ENDIAN)
+        assertEquals(0, first.getInt(17))
+        assertEquals(32, first.getShort(22).toInt())
+        assertEquals(32, second.getInt(17))
+        assertEquals(1, second.getShort(22).toInt())
+        assertThrows(IllegalArgumentException::class.java) { UsbReadStream(bot, geometry, 102) }
+    }
 }

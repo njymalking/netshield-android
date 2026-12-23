@@ -26,9 +26,11 @@ internal data class VerifiedSessionManifest(
     val payloadCount: Int,
     val complete: Boolean,
     val skipped: Int,
-    val imageSha256: String? = null
+    val imageSha256: String? = null,
+    val captureDescription: String? = null
 ) {
     fun description(): String =
         "manifest SHA-256=$manifestSha256; payloadBytes=$payloadBytes; payloadCount=$payloadCount; completeWithinScope=$complete; recordedOmissions=$skipped" +
-            (imageSha256?.let { "; RAW SHA-256=$it; experimental USB lab; hardware write protection not verified" } ?: "; logical selection only; no source snapshot guaranteed")
+            (imageSha256?.let { "; RAW SHA-256=$it; experimental USB lab; hardware write protection not verified" } ?: "; logical selection only; no source snapshot guaranteed") +
+            (captureDescription?.let { "; $it" } ?: "")
 }

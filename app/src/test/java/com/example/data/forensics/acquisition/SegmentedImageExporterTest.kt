@@ -58,4 +58,11 @@ class SegmentedImageExporterTest {
         assertThrows(IllegalArgumentException::class.java) { SegmentedImageExporter.export(ByteArrayInputStream(bytes), 1025, hash(bytes), sink, 1) }
         assertTrue(sink.files.isEmpty())
     }
+    @Test fun prefixExportNamesStayDistinct() {
+        val sink = Sink()
+        val result = SegmentedImageExporter.export(ByteArrayInputStream(bytes), 11, hash(bytes),
+            sink, 4, baseName = "range.img")
+        assertEquals(listOf("range.img.0001", "range.img.0002", "range.img.0003"), result.segments.map { it.name })
+        assertEquals(hash(bytes), result.sha256)
+    }
 }

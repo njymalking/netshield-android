@@ -73,8 +73,10 @@ internal class ReadOnlyBot(private val transport: BotReadTransport) {
 /** Sequential, bounded stream over a single explicitly opened external test medium. */
 internal class UsbReadStream(
     private val bot: ReadOnlyBot,
-    private val geometry: UsbGeometry
+    private val geometry: UsbGeometry,
+    private val endExclusive: Long = geometry.blockCount
 ) : InputStream() {
+    init { require(endExclusive in 1..geometry.blockCount) }
     private var lba = 0L
     private var data = ByteArray(0)
     private var position = 0
@@ -90,8 +92,8 @@ internal class UsbReadStream(
         require(off >= 0 && len >= 0 && off <= b.size && len <= b.size - off)
         if (len == 0) return 0
         if (position == data.size) {
-            if (lba == geometry.blockCount) return -1
-            val blocks = minOf((16384 / geometry.blockSize).toLong(), geometry.blockCount - lba).toInt()
+            if (lba == endExclusive) return -1
+            val blocks = minOf((16384 / geometry.blockSize).toLong(), endExclusive - lba).toInt()
             data = bot.read(geometry, lba, blocks)
             lba += blocks
             position = 0

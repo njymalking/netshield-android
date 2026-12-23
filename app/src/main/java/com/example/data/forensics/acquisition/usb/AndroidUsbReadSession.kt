@@ -23,10 +23,13 @@ internal class AndroidUsbReadSession private constructor(
     private var used = false
     private var closed = false
 
-    override fun openRead(): InputStream {
+    override fun openRead(): InputStream = openPrefix(geometry.blockCount)
+
+    fun openPrefix(blocks: Long): InputStream {
+        require(blocks in 1..geometry.blockCount)
         check(!closed && !used)
         used = true
-        return UsbReadStream(bot, geometry)
+        return UsbReadStream(bot, geometry, blocks)
     }
 
     override fun close() {

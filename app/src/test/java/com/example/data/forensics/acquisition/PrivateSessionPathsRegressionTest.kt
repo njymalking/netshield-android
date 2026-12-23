@@ -108,4 +108,36 @@ class PrivateSessionPathsRegressionTest {
             assertThrows(IllegalArgumentException::class.java) { PrivateSessionPaths.root(context.filesDir, "logical_v2") }
         } finally { Files.deleteIfExists(link.toPath()) }
     }
+    @Test fun verifiedPrefixIsNeverRegisteredAsFullMedia() = fixture { context, actual ->
+        val id = UUID.randomUUID().toString()
+        val dir = File(File(actual, "usb_lab_images"), id)
+        check(dir.mkdirs())
+        val size = 64L * 1024 * 1024
+        val mediaBlocks = 64_000_000_000L / 512
+        val image = File(dir, "range.img")
+        java.io.RandomAccessFile(image, "rw").use { it.setLength(size) }
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(65536)
+        repeat((size / buf.size).toInt()) { digest.update(buf) }
+        val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        val manifest = JSONObject().put("schema", "netshield-usb-lab/2")
+            .put("sessionId", id).put("state", "COMPLETED_VERIFIED").put("imageFile", "range.img")
+            .put("captureScope", "PREFIX").put("sourceCapacityBytes", mediaBlocks * 512)
+            .put("blockCount", mediaBlocks).put("blockSize", 512).put("startLba", 0)
+            .put("capturedBlockCount", size / 512)
+            .put("expectedBytes", size).put("bytesWritten", size).put("bytesVerified", size)
+            .put("writtenSha256", hash).put("verifiedSha256", hash)
+        val file = File(dir, "manifest.json")
+        file.writeText(manifest.toString())
+        val library = UsbImageLibrary(context)
+        assertTrue(library.list().single().eligible)
+        assertFalse(library.list().single().full)
+        val checked = library.verifiedManifest(id, {})
+        assertFalse(checked.complete)
+        assertTrue(checked.description().contains("captureScope=PREFIX"))
+        file.writeText(manifest.put("captureScope", "FULL").toString())
+        assertFalse(library.list().single().eligible)
+        file.writeText(manifest.put("captureScope", "PREFIX").put("startLba", 1).toString())
+        assertFalse(library.list().single().eligible)
+    }
 }

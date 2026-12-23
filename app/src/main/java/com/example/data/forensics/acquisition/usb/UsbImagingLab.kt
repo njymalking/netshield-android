@@ -4,6 +4,7 @@ import android.content.Context
 import com.example.data.forensics.acquisition.PrivateSessionPaths
 import android.os.StatFs
 import com.example.data.forensics.acquisition.AcquisitionDestination
+import com.example.data.forensics.acquisition.AcquisitionSource
 import com.example.data.forensics.acquisition.AcquisitionManager
 import com.example.data.forensics.acquisition.AcquisitionProgress
 import com.example.data.forensics.acquisition.AcquisitionSession
@@ -22,14 +23,14 @@ internal data class UsbLabResult(val verified: Boolean, val message: String)
  * No automatic export, device modification, root, or acquisition of phone storage.
  */
 internal object UsbImagingLab {
-    const val MAX_BYTES = 8L * 1024 * 1024 * 1024
-    private const val RESERVE_BYTES = 64L * 1024 * 1024
+    const val MAX_BYTES = UsbCapturePlan.MAX_MEDIA_BYTES
     private val running = AtomicBoolean(false)
 
     fun acquire(
         context: Context,
         selected: UsbDeviceSummary,
         authorizedLabMedia: Boolean,
+        mode: UsbCaptureMode,
         checkActive: () -> Unit,
         onProgress: (AcquisitionProgress) -> Unit
     ): UsbLabResult {
@@ -41,17 +42,20 @@ internal object UsbImagingLab {
             AndroidUsbReadSession.open(app, selected).use { source ->
                 checkActive()
                 val capacity = source.sizeBytes
-                require(capacity in 1L..MAX_BYTES) { "Lab size limit: 8 GiB" }
+                val plan = UsbCapturePlan.create(source.geometry, mode)
+                val scopedSource = object : AcquisitionSource {
+                    override val identity = source.identity + ":startLba=0:blocks=" + plan.blocks
+                    override val sizeBytes = plan.bytes
+                    override fun openRead(): InputStream = source.openPrefix(plan.blocks)
+                }
                 val root = PrivateSessionPaths.root(app.filesDir, "usb_lab_images")
                 check(root.isDirectory || root.mkdirs()) { "Cannot prepare internal storage" }
-                check(StatFs(root.absolutePath).availableBytes >= capacity + RESERVE_BYTES) {
-                    "Insufficient internal storage"
-                }
+                plan.requireSpace(StatFs(root.absolutePath).availableBytes)
                 val id = UUID.randomUUID().toString()
                 val directory = File(root, id)
                 check(directory.mkdir()) { "Cannot create unique acquisition directory" }
-                val partial = File(directory, "image.img.part")
-                val image = File(directory, "image.img")
+                val partial = File(directory, plan.filename + ".part")
+                val image = File(directory, plan.filename)
                 val destination = object : AcquisitionDestination {
                     override val identity = "internal-file:${partial.absolutePath}"
                     override fun openNewOutput(): OutputStream {
@@ -64,10 +68,10 @@ internal object UsbImagingLab {
                     }
                     override fun openVerificationInput(): InputStream = partial.inputStream()
                 }
-                val result = AcquisitionManager().acquire(AcquisitionSession(id), source, destination,
+                val result = AcquisitionManager().acquire(AcquisitionSession(id), scopedSource, destination,
                     authorizedLabMedia, MAX_BYTES, checkActive, onProgress)
                 val manifest = JSONObject()
-                    .put("schema", "netshield-usb-lab/1")
+                    .put("schema", "netshield-usb-lab/2")
                     .put("sessionId", id)
                     .put("sourceIdentity", result.sourceIdentity)
                     .put("vendorId", selected.vendorId)
@@ -75,7 +79,11 @@ internal object UsbImagingLab {
                     .put("logicalUnit", 0)
                     .put("blockSize", source.geometry.blockSize)
                     .put("blockCount", source.geometry.blockCount)
-                    .put("expectedBytes", capacity)
+                    .put("sourceCapacityBytes", capacity)
+                    .put("captureScope", if (plan.full) "FULL" else "PREFIX")
+                    .put("startLba", 0)
+                    .put("capturedBlockCount", plan.blocks)
+                    .put("expectedBytes", plan.bytes)
                     .put("bytesWritten", result.bytesWritten)
                     .put("bytesVerified", result.bytesVerified)
                     .put("startedAtEpochMs", result.startedAtEpochMs)
@@ -104,7 +112,7 @@ internal object UsbImagingLab {
                     image.renameTo(partial) // Best effort; a lone image is not a verified session.
                     throw IOException("Manifest finalization failed")
                 }
-                return UsbLabResult(true, "صورة مختبرية متحققة: $id/image.img\n${result.bytesWritten} B\nSHA-256: ${result.verifiedSha256}")
+                return UsbLabResult(true, "${if (plan.full) "صورة كاملة متحققة" else "صورة جزئية متحققة للنطاق فقط"}: $id/${plan.filename}\n${result.bytesWritten} / $capacity B من الوسيط\nLBA 0..${plan.blocks - 1}\nSHA-256: ${result.verifiedSha256}")
             }
         } finally {
             running.set(false)

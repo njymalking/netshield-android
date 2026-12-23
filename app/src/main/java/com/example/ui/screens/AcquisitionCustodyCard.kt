@@ -73,7 +73,7 @@ internal fun AcquisitionCustodyCard() {
             }
             val usb = UsbImageLibrary(context).list().filter { it.eligible }.take(100).map {
                 LinkableSession(SessionEvidenceRef(SessionKind.USB, it.id),
-                    "USB مختبري — ${it.id.take(8)} — ${it.size} B", false)
+                    "USB ${if (it.full) "كامل" else "نطاق جزئي"} — ${it.id.take(8)} — ${it.size} B", !it.full)
             }
             logical + usb
         }

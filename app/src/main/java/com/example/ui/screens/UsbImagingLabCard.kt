@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,6 +34,7 @@ import com.example.data.forensics.acquisition.AcquisitionProgress
 import com.example.data.forensics.acquisition.AcquisitionStage
 import com.example.data.forensics.acquisition.usb.UsbDeviceEnumerator
 import com.example.data.forensics.acquisition.usb.UsbImagingLab
+import com.example.data.forensics.acquisition.usb.UsbCaptureMode
 import com.example.data.forensics.acquisition.usb.UsbStorageCompatibility
 import java.util.concurrent.CancellationException
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,6 +54,7 @@ internal fun UsbImagingLabCard() {
     val enumerator = remember(context) { UsbDeviceEnumerator(context) }
     var inventory by remember { mutableStateOf(enumerator.inventory()) }
     var authorized by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(UsbCaptureMode.PREFIX_64_MIB) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val cancel = remember { AtomicBoolean(false) }
@@ -81,10 +84,19 @@ internal fun UsbImagingLabCard() {
     Card(modifier = Modifier.fillMaxWidth().testTag("usb_imaging_lab_card")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("تصوير USB — مختبر تجريبي", style = MaterialTheme.typography.titleMedium)
-            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة، بحد 8 GiB. التصدير متاح من مكتبة الصور، والاستئناف غير متاح حالياً.",
+            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة. تصوير كامل حتى 128 GiB بشرط توفر المساحة، أو نطاق جزئي يبدأ من القطاع صفر. التصدير متاح من مكتبة الصور، والاستئناف غير متاح حالياً.",
                 style = MaterialTheme.typography.bodySmall)
             Text("لا تخرج من هذه الشاشة أثناء العمل؛ الإلغاء تعاوني وقد يتأخر حتى انتهاء طلب USB.",
                 style = MaterialTheme.typography.bodySmall)
+            Text("نطاق التصوير")
+            UsbCaptureMode.entries.forEach { option ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(selected = mode == option, enabled = !busy, onClick = { mode = option; authorized = false })
+                    Text(if (option.prefixBytes == null) "الوسيط بالكامل (حتى 128 GiB)" else
+                        "أول ${option.prefixBytes / (1024 * 1024)} MiB فقط — جزئي")
+                }
+            }
+            Text("المساحة المتاحة: ${android.os.StatFs(context.filesDir.absolutePath).availableBytes / (1024 * 1024)} MiB. احتياطي 256 MiB.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = authorized, onCheckedChange = { authorized = it }, enabled = !busy)
                 Text("أؤكد أن الوسيط مختبري وأن لدي تفويضاً لفحصه.")
@@ -99,6 +111,7 @@ internal fun UsbImagingLabCard() {
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (busy || !authorized) return@OutlinedButton
+                        val chosenMode = mode
                         authorized = false
                         busy = true
                         cancel.set(false)
@@ -109,7 +122,7 @@ internal fun UsbImagingLabCard() {
                                 val result = withContext(Dispatchers.IO) {
                                     val worker = currentCoroutineContext()
                                     var lastUpdate = 0L
-                                    UsbImagingLab.acquire(context, device, true, {
+                                    UsbImagingLab.acquire(context, device, true, chosenMode, {
                                         worker.ensureActive()
                                         if (cancel.get()) throw CancellationException("Cancelled")
                                     }, { update ->
@@ -132,7 +145,7 @@ internal fun UsbImagingLabCard() {
                             }
                         }
                     }
-                ) { Text("بدء تصوير الجهاز ${device.deviceId}") }
+                ) { Text(if (mode == UsbCaptureMode.FULL) "تصوير كامل للجهاز ${device.deviceId}" else "تصوير نطاق جزئي للجهاز ${device.deviceId}") }
             }
             if (busy) {
                 progress?.let { p ->
