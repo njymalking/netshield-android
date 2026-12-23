@@ -41,6 +41,24 @@ object CustodyDocumentExporter {
                 add("بصمة المفتاح العام: ${sig.optString("publicKeyFingerprintSha256")}")
                 add("البيانات الموقعة: ${sig.optString("signedPayload")}")
             }
+            add("الملخص التنفيذي")
+            add("يوثق التقرير الأحداث المصدرة من سجل الحيازة؛ ولا يثبت وحده سلامة الجهاز المصدر أو هوية المنفذ.")
+            val cases = (0 until events.length()).map { events.getJSONObject(it).optString("caseCode") }.filter { it.isNotBlank() }.distinct()
+            val evidence = (0 until events.length()).map { events.getJSONObject(it).optString("evidenceCode") }.filter { it.isNotBlank() }.distinct()
+            add("القضايا: " + cases.joinToString("، ").ifBlank { "غير مسجل" })
+            add("الأدلة: " + evidence.joinToString("، ").ifBlank { "غير مسجل" })
+            add("التسلسل الزمني")
+            for (i in 0 until events.length()) {
+                val event = events.getJSONObject(i)
+                val action = when (val raw = event.optString("action")) {
+                    "COLLECTED" -> "جمع الدليل"
+                    "VERIFIED" -> "التحقق من البصمة"
+                    "TRANSFERRED" -> "نقل الحيازة"
+                    else -> raw
+                }
+                add("رقم ${event.optLong("sequence")} | ${event.optString("timestampUtc")} | $action")
+            }
+            add("تفاصيل الأحداث")
             val fields = listOf("caseCode" to "القضية", "evidenceCode" to "الدليل", "timestampUtc" to "الوقت UTC", "action" to "الإجراء", "actor" to "المنفذ", "fromHolder" to "المسلّم", "toHolder" to "المستلم", "purpose" to "الغرض", "notes" to "الملاحظات", "previousHash" to "البصمة السابقة", "eventHash" to "بصمة الحدث")
             for (i in 0 until events.length()) {
                 val e = events.getJSONObject(i)
@@ -57,6 +75,10 @@ object CustodyDocumentExporter {
                 }
                 add("")
             }
+            add("المراجعة والاعتماد")
+            add("اسم المراجع: __________________")
+            add("التاريخ: __________________")
+            add("التوقيع اليدوي: __________________")
             add("سجل كاشف للتلاعب، وليس إثباتاً مستقلاً للهوية أو توقيعاً قانونياً.")
         }
     }
@@ -76,7 +98,7 @@ object CustodyDocumentExporter {
             return p
         }
         fun layout(line: String): StaticLayout {
-            val heading = line.startsWith("الحدث رقم ") || line.startsWith("درع الشبكة")
+            val heading = line.startsWith("الحدث رقم ") || (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد"))
             val technical = line.startsWith("بصمة") || line.startsWith("البصمة") || line.startsWith("البيانات الموقعة")
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = navy
@@ -89,7 +111,7 @@ object CustodyDocumentExporter {
         }
         val groups = mutableListOf<MutableList<String>>()
         lines.forEach { line ->
-            if (groups.isEmpty() || line.startsWith("الحدث رقم ")) groups.add(mutableListOf())
+            if (groups.isEmpty() || line.startsWith("الحدث رقم ") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد")) groups.add(mutableListOf())
             groups.last().add(line)
         }
         var page = newPage()
@@ -150,7 +172,7 @@ object CustodyDocumentExporter {
                     append("""<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
                 } else {
                     closeTable()
-                    if (line.isNotBlank()) append(paragraph(line, heading = line.startsWith("درع الشبكة")))
+                    if (line.isNotBlank()) append(paragraph(line, heading = (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد"))))
                 }
             }
             closeTable()
