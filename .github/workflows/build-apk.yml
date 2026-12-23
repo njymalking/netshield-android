@@ -3,7 +3,16 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -52,12 +61,22 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          # Same-repository PRs may warm their own cache; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Test CI dependency recovery policy
+        run: bash ci/test-gradle-recovery.sh
+
+      - name: Run unit tests
+        run: bash ci/run-gradle.sh :app:testDebugUnitTest
+
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: bash ci/run-gradle.sh :app:assembleDebug
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
