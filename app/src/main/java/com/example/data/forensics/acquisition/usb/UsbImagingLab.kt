@@ -32,14 +32,15 @@ internal object UsbImagingLab {
         authorizedLabMedia: Boolean,
         mode: UsbCaptureMode,
         checkActive: () -> Unit,
-        onProgress: (AcquisitionProgress) -> Unit
+        onProgress: (AcquisitionProgress) -> Unit,
+        allowLabDetach: Boolean = false
     ): UsbLabResult {
         require(authorizedLabMedia)
         check(running.compareAndSet(false, true)) { "Another USB acquisition is running" }
         try {
             checkActive()
             val app = context.applicationContext
-            AndroidUsbReadSession.open(app, selected).use { source ->
+            AndroidUsbReadSession.open(app, selected, allowLabDetach).use { source ->
                 checkActive()
                 val capacity = source.sizeBytes
                 val plan = UsbCapturePlan.create(source.geometry, mode)
@@ -95,6 +96,7 @@ internal object UsbImagingLab {
                     .put("confirmedErrorOffset", result.error?.confirmedBytes ?: JSONObject.NULL)
                     .put("errorKind", result.error?.kind ?: JSONObject.NULL)
                     .put("labOnly", true)
+                    .put("labDriverDetachAuthorized", allowLabDetach)
                     .put("sourceWriteProtectionVerified", false)
                     .put("imageFile", if (result.completeAndVerified) image.name else partial.name)
                 val manifestFile = File(directory, "manifest.json")

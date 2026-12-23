@@ -40,7 +40,7 @@ internal class AndroidUsbReadSession private constructor(
 
     companion object {
         private const val TIMEOUT = 5000
-        fun open(context: Context, selected: UsbDeviceSummary): AndroidUsbReadSession {
+        fun open(context: Context, selected: UsbDeviceSummary, allowLabDetach: Boolean = false): AndroidUsbReadSession {
             require(selected.compatibility == UsbStorageCompatibility.BOT_CANDIDATE && selected.hasPermission)
             val manager = context.getSystemService(Context.USB_SERVICE) as? UsbManager
                 ?: throw IOException("USB Host unavailable")
@@ -63,8 +63,11 @@ internal class AndroidUsbReadSession private constructor(
             val conn = manager.openDevice(device) ?: throw IOException("Cannot open USB device")
             var claimed = false
             try {
-                // Never force-detach the kernel driver. A mounted or busy device is refused.
-                if (!conn.claimInterface(iface, false)) throw IOException("USB interface is busy; no forced claim")
+                // Explicit laboratory opt-in only; never automatically detach a driver.
+                if (!conn.claimInterface(iface, false)) {
+                    if (!allowLabDetach) throw IOException("واجهة USB مشغولة؛ ألغِ تحميل الوسيط أو اختر الاتصال المختبري بعد التأكد من ذلك.")
+                    if (!conn.claimInterface(iface, true)) throw IOException("تعذر حجز واجهة USB حتى في الوضع المختبري")
+                }
                 claimed = true
                 val maxLun = ByteArray(1)
                 // Conservative initial support: require positive confirmation of a single LUN.

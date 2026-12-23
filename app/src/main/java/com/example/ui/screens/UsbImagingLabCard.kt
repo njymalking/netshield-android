@@ -54,6 +54,8 @@ internal fun UsbImagingLabCard() {
     val enumerator = remember(context) { UsbDeviceEnumerator(context) }
     var inventory by remember { mutableStateOf(enumerator.inventory()) }
     var authorized by remember { mutableStateOf(false) }
+    var allowLabDetach by remember { mutableStateOf(false) }
+    var unmountedConfirmed by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(UsbCaptureMode.PREFIX_64_MIB) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
@@ -101,17 +103,35 @@ internal fun UsbImagingLabCard() {
                 Checkbox(checked = authorized, onCheckedChange = { authorized = it }, enabled = !busy)
                 Text("أؤكد أن الوسيط مختبري وأن لدي تفويضاً لفحصه.")
             }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = allowLabDetach, enabled = !busy, onCheckedChange = {
+                    allowLabDetach = it
+                    unmountedConfirmed = false
+                    authorized = false
+                })
+                Text("السماح بفصل برنامج تشغيل USB عند تعذر الاتصال الآمن — مختبري فقط")
+            }
+            if (allowLabDetach) {
+                Text("ألغِ تحميل الوسيط من إعدادات النظام أولاً دون نزعه. قد يفصل هذا الخيار برنامج تشغيل النظام؛ لا يضمن منع الكتابة أو سلامة الوسيط.", color = MaterialTheme.colorScheme.error)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = unmountedConfirmed, enabled = !busy, onCheckedChange = { unmountedConfirmed = it })
+                    Text("أؤكد إلغاء تحميل الوسيط وإغلاق التطبيقات التي تستخدمه.")
+                }
+            }
             val candidates = inventory.devices.filter {
                 it.hasPermission && it.compatibility == UsbStorageCompatibility.BOT_CANDIDATE
             }
             if (candidates.isEmpty()) Text("امنح إذن USB للوسيط من بطاقة الاكتشاف أولاً.")
             candidates.forEach { device ->
                 OutlinedButton(
-                    enabled = authorized && !busy,
+                    enabled = authorized && !busy && (!allowLabDetach || unmountedConfirmed),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
-                        if (busy || !authorized) return@OutlinedButton
+                        if (busy || !authorized || (allowLabDetach && !unmountedConfirmed)) return@OutlinedButton
                         val chosenMode = mode
+                        val chosenDetach = allowLabDetach
+                        allowLabDetach = false
+                        unmountedConfirmed = false
                         authorized = false
                         busy = true
                         cancel.set(false)
@@ -132,7 +152,7 @@ internal fun UsbImagingLabCard() {
                                             progressFlow.value = update
                                             lastUpdate = now
                                         }
-                                    })
+                                    }, allowLabDetach = chosenDetach)
                                 }
                                 message = result.message
                             } catch (e: CancellationException) {
