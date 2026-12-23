@@ -20,10 +20,17 @@ n=$(wc -l < calls)
 case "$SCENARIO:$n" in
   offline_ok:1) exit 0 ;;
   real_failure:1) echo "Test failed"; exit 7 ;;
-  cold:1|limited:1|persistent:1|online_failure:1) echo "No cached version of junit available for offline mode."; exit 1 ;;
-  cold:2|limited:3) exit 0 ;;
-  limited:2|persistent:2|persistent:3) echo "https://repo.maven.apache.org/maven2/a Received status code 429 from server: Too Many Requests"; exit 1 ;;
-  online_failure:2) echo "Kotlin compilation failed"; exit 8 ;;
+  cold:1|limited:1|persistent:1|online_failure:1|mirror_failure:1|mirror_limited:1|mixed_failure:1)
+    echo "No cached version of junit available for offline mode."; exit 1 ;;
+  cold:2|limited:3|mirror_limited:4) exit 0 ;;
+  limited:2|persistent:2|mirror_failure:2|mirror_limited:2)
+    echo "https://repo.maven.apache.org/maven2/a Received status code 429 from server: Too Many Requests"; exit 1 ;;
+  persistent:3|persistent:4|mirror_limited:3)
+    echo "https://maven-central.storage-download.googleapis.com/maven2/a Received status code 429"; exit 1 ;;
+  online_failure:2|mirror_failure:3) echo "Kotlin compilation failed"; exit 8 ;;
+  mixed_failure:2)
+    echo "https://repo.maven.apache.org/maven2/a Received status code 429"
+    echo "2 tests completed, 1 failed"; exit 9 ;;
   *) exit 92 ;;
 esac
 EOF
@@ -37,11 +44,18 @@ check() {
   fi
   grep -q -- --offline <(head -n 1 calls)
   if (( attempts > 1 )); then ! tail -n +2 calls | grep -q -- --offline || exit 1; fi
+  ! head -n 2 calls | grep -q -- -PnetshieldCentralMirror=true || exit 1
+  if (( attempts > 2 )); then
+    if tail -n +3 calls | grep -vq -- -PnetshieldCentralMirror=true; then exit 1; fi
+  fi
   echo "PASS: $scenario"
 }
 check offline_ok 0 1 0
 check real_failure 7 1 0
 check cold 0 2 0
-check limited 0 3 1
-check persistent 1 3 1
+check limited 0 3 0
+check persistent 1 4 1
 check online_failure 8 2 0
+check mirror_failure 8 3 0
+check mirror_limited 0 4 1
+check mixed_failure 9 2 0
