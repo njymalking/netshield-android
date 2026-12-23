@@ -32,15 +32,6 @@ object CustodyDocumentExporter {
             add("الأحداث المصدرة: ${events.length()} من ${root.getInt("totalChainEvents")}")
             add("نتيجة التحقق الداخلي وقت التصدير: ${if (root.getBoolean("chainVerified")) "سليمة" else "غير سليمة"}")
             add("قد يكون السجل مقتطفاً من السلسلة العامة؛ لا يمثل توقيعاً رقمياً على التقرير.")
-            root.optJSONObject("headSignature")?.let { sig ->
-                val last = if (events.length() > 0) events.getJSONObject(events.length() - 1) else null
-                val expected = last?.let { "netshield-custody-head/v1|seq=${it.optLong("sequence")}|hash=${it.optString("eventHash")}" }
-                add(if (expected != null && sig.optString("signedPayload") == expected && events.length() == root.getInt("totalChainEvents"))
-                    "النص الموقّع يطابق رأس السجل الكامل؛ يلزم التحقق المستقل من التوقيع."
-                    else "التوقيع لا يثبت اكتمال المقتطف أو مطابقته للرأس الحالي.")
-                add("بصمة المفتاح العام: ${sig.optString("publicKeyFingerprintSha256")}")
-                add("البيانات الموقعة: ${sig.optString("signedPayload")}")
-            }
             add("الملخص التنفيذي")
             add("يوثق التقرير الأحداث المصدرة من سجل الحيازة؛ ولا يثبت وحده سلامة الجهاز المصدر أو هوية المنفذ.")
             val cases = (0 until events.length()).map { events.getJSONObject(it).optString("caseCode") }.filter { it.isNotBlank() }.distinct()
@@ -75,6 +66,17 @@ object CustodyDocumentExporter {
                 }
                 add("")
             }
+            add("الملحق الفني للتوقيع")
+            if (root.optJSONObject("headSignature") == null) add("لا يوجد توقيع مرفق بالسجل المصدر.")
+            root.optJSONObject("headSignature")?.let { sig ->
+                val last = if (events.length() > 0) events.getJSONObject(events.length() - 1) else null
+                val expected = last?.let { "netshield-custody-head/v1|seq=${it.optLong("sequence")}|hash=${it.optString("eventHash")}" }
+                add(if (expected != null && sig.optString("signedPayload") == expected && events.length() == root.getInt("totalChainEvents"))
+                    "النص الموقّع يطابق رأس السجل الكامل؛ يلزم التحقق المستقل من التوقيع."
+                    else "التوقيع لا يثبت اكتمال المقتطف أو مطابقته للرأس الحالي.")
+                add("بصمة المفتاح العام: ${sig.optString("publicKeyFingerprintSha256")}")
+                add("البيانات الموقعة: ${sig.optString("signedPayload")}")
+            }
             add("المراجعة والاعتماد")
             add("اسم المراجع: __________________")
             add("التاريخ: __________________")
@@ -98,7 +100,7 @@ object CustodyDocumentExporter {
             return p
         }
         fun layout(line: String): StaticLayout {
-            val heading = line.startsWith("الحدث رقم ") || (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد"))
+            val heading = line.startsWith("الحدث رقم ") || (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد"))
             val technical = line.startsWith("بصمة") || line.startsWith("البصمة") || line.startsWith("البيانات الموقعة")
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = navy
@@ -111,7 +113,7 @@ object CustodyDocumentExporter {
         }
         val groups = mutableListOf<MutableList<String>>()
         lines.forEach { line ->
-            if (groups.isEmpty() || line.startsWith("الحدث رقم ") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد")) groups.add(mutableListOf())
+            if (groups.isEmpty() || line.startsWith("الحدث رقم ") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد")) groups.add(mutableListOf())
             groups.last().add(line)
         }
         var page = newPage()
@@ -157,10 +159,28 @@ object CustodyDocumentExporter {
             return """<w:p><w:pPr>$keep<w:spacing w:after="80"/>$direction</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "" else "<w:rtl/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
         }
         val body = buildString {
+            var timeline = false
             var inTable = false
             fun closeTable() { if (inTable) { append("</w:tbl>"); inTable = false } }
             for (line in lines) {
-                if (line.startsWith("الحدث رقم ")) {
+                if (line == "التسلسل الزمني") {
+                    closeTable()
+                    append(paragraph(line, heading = true))
+                    append("""<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="4000"/><w:gridCol w:w="4300"/></w:tblGrid>""")
+                    fun row(values: List<String>, header: Boolean) {
+                        append("<w:tr>")
+                        if (header) append("<w:trPr><w:tblHeader/></w:trPr>")
+                        values.forEachIndexed { i, v ->
+                            append("<w:tc><w:tcPr>" + (if (header) "<w:shd w:fill=\"EAF0F5\"/>" else "") + "</w:tcPr>" + paragraph(v, ltr = !header && i == 1) + "</w:tc>")
+                        }
+                        append("</w:tr>")
+                    }
+                    row(listOf("الرقم", "الوقت UTC", "الإجراء"), true)
+                    timeline = true
+                } else if (timeline && line.startsWith("رقم ")) {
+                    val cells = line.split(" | ", limit = 3)
+                    append("<w:tr>" + cells.mapIndexed { i, v -> "<w:tc>" + paragraph(v, ltr = i == 1) + "</w:tc>" }.joinToString("") + "</w:tr>")
+                } else if (line.startsWith("الحدث رقم ")) {
                     closeTable()
                     append(paragraph(line, heading = true))
                     append("""<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
@@ -171,10 +191,12 @@ object CustodyDocumentExporter {
                     val technical = label.contains("بصمة") || label.contains("البصمة") || label.contains("UTC")
                     append("""<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
                 } else {
+                    if (timeline) { append("</w:tbl>"); timeline = false }
                     closeTable()
-                    if (line.isNotBlank()) append(paragraph(line, heading = (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "المراجعة والاعتماد"))))
+                    if (line.isNotBlank()) append(paragraph(line, heading = (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد"))))
                 }
             }
+            if (timeline) append("</w:tbl>")
             closeTable()
         }
         return archive(mapOf(
