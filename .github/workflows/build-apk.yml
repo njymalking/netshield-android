@@ -3,7 +3,16 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -56,8 +65,14 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Test CI dependency recovery policy
+        run: bash ci/test-gradle-recovery.sh
+
+      - name: Run unit tests
+        run: bash ci/run-gradle.sh :app:testDebugUnitTest
+
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+        run: bash ci/run-gradle.sh :app:assembleDebug
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@v4
