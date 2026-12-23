@@ -6,6 +6,16 @@ on:
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      sign_beta:
+        description: 'Publish APK using the permanent beta signing key'
+        type: boolean
+        default: false
+      package_mode:
+        description: 'parallel keeps the existing app and its data untouched'
+        type: choice
+        options: [parallel, original]
+        default: parallel
 
 permissions:
   contents: read
@@ -21,6 +31,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate signing request
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_beta
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/feature/forensic-validation|refs/heads/main) ;;
+            *) echo 'Signing requires an explicitly trusted branch'; exit 1 ;;
+          esac
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -41,7 +61,8 @@ jobs:
             yes | "$SDKMANAGER" --licenses > /dev/null || true
           fi
 
-      - name: Prepare debug keystore
+      # This key is disposable; it must never be used for a distributed update.
+      - name: Prepare CI-only debug keystore
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -86,12 +107,19 @@ jobs:
           if-no-files-found: warn
 
       - name: Build Debug APK
-        run: bash ci/run-gradle.sh :app:assembleDebug
-
-      - name: Prepare validation fixtures and APK checksum
+        env:
+          SIGN_BETA: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_beta }}
+          PACKAGE_MODE: ${{ inputs.package_mode || 'original' }}
         run: |
-          python3 ci/generate-validation-fixtures.py validation-fixtures
-          sha256sum app/build/outputs/apk/debug/app-debug.apk > validation-fixtures/APK-SHA256.txt
+          args=()
+          if [[ "$SIGN_BETA" == "true" ]]; then
+            args+=("-PnetshieldCiVersion=$((GITHUB_RUN_NUMBER + 1))")
+            if [[ "$PACKAGE_MODE" == "parallel" ]]; then args+=("-PnetshieldParallelBeta=true"); fi
+          fi
+          bash ci/run-gradle.sh :app:assembleDebug "${args[@]}"
+
+      - name: Prepare validation fixtures
+        run: python3 ci/generate-validation-fixtures.py validation-fixtures
 
       - name: Upload validation fixtures
         uses: actions/upload-artifact@v4
@@ -100,9 +128,88 @@ jobs:
           path: validation-fixtures/
           if-no-files-found: error
 
-      - name: Upload Debug APK artifact
+      - name: Upload CI-only input for signing (not an update)
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_beta
         uses: actions/upload-artifact@v4
         with:
-          name: NetShield-debug-apk
+          name: NetShield-CI-only-DO-NOT-INSTALL
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  sign-beta:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_beta && (github.ref == 'refs/heads/feature/forensic-validation' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: netshield-beta-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download CI-only APK
+        uses: actions/download-artifact@v4
+        with:
+          name: NetShield-CI-only-DO-NOT-INSTALL
+          path: ci-input
+
+      # Separate runner, no Gradle build, no repository checkout, no dependency cache.
+      - name: Sign and verify against pinned certificate
+        shell: bash
+        env:
+          SIGN_KEY_B64: ${{ secrets.NETSHIELD_KEYSTORE_B64 }}
+          SIGN_STORE_PASS: ${{ secrets.NETSHIELD_STORE_PASSWORD }}
+          SIGN_KEY_PASS: ${{ secrets.NETSHIELD_KEY_PASSWORD }}
+          SIGN_ALIAS: ${{ secrets.NETSHIELD_KEY_ALIAS }}
+          EXPECTED_CERT: ${{ vars.NETSHIELD_CERT_SHA256 }}
+          PACKAGE_MODE: ${{ inputs.package_mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in SIGN_KEY_B64 SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS EXPECTED_CERT; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing permanent signing configuration: $name"
+              exit 1
+            fi
+          done
+          expected="$(printf '%s' "$EXPECTED_CERT" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid pinned certificate digest'; exit 1; }
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          [[ -x "$signer" ]] || { echo 'apksigner not found'; exit 1; }
+          aapt="$(dirname "$signer")/aapt"
+          [[ -x "$aapt" ]] || { echo 'aapt not found'; exit 1; }
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$SIGN_KEY_B64" | base64 --decode > "$keydir/signing.keystore"
+          unset SIGN_KEY_B64
+          mkdir -p signed
+          "$signer" sign --ks "$keydir/signing.keystore" --ks-key-alias "$SIGN_ALIAS" \
+            --ks-pass env:SIGN_STORE_PASS --key-pass env:SIGN_KEY_PASS \
+            --v4-signing-enabled false --out signed/app-debug.apk ci-input/app-debug.apk
+          unset SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS
+          "$signer" verify --verbose --print-certs signed/app-debug.apk > signed/APK-CERTIFICATE.txt
+          mapfile -t fingerprints < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p' signed/APK-CERTIFICATE.txt)
+          [[ "${#fingerprints[@]}" == 1 && "${fingerprints[0],,}" == "$expected" ]] || {
+            echo '::error::Signing certificate does not match pinned identity'; exit 1;
+          }
+          package=com.aistudio.netshield.kqzrmx
+          if [[ "$PACKAGE_MODE" == parallel ]]; then package="$package.beta"; fi
+          "$aapt" dump badging signed/app-debug.apk > "$keydir/badging.txt"
+          grep -Fq "package: name='$package' versionCode='$((GITHUB_RUN_NUMBER + 1))'" "$keydir/badging.txt" || {
+            echo '::error::Unexpected package or version code'; exit 1;
+          }
+          printf 'package=%s\nversionCode=%s\ncertificateSHA256=%s\ncommit=%s\n' \
+            "$package" "$((GITHUB_RUN_NUMBER + 1))" "$expected" "$GITHUB_SHA" > signed/BUILD-IDENTITY.txt
+          (cd signed && sha256sum app-debug.apk > APK-SHA256.txt)
+
+      - name: Upload permanently signed beta APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-signed-beta
+          path: signed/
           if-no-files-found: error

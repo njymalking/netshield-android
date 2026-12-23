@@ -16,8 +16,11 @@ android {
     applicationId = "com.aistudio.netshield.kqzrmx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersion = providers.gradleProperty("netshieldCiVersion").orNull?.toInt()
+    require(ciVersion == null || ciVersion >= 2)
+    versionCode = ciVersion ?: 1
+    versionName = if (ciVersion == null) "1.0" else "1.0-beta.$ciVersion"
+    manifestPlaceholders["netshieldInstallLabel"] = "@string/app_name"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -50,6 +53,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      if (providers.gradleProperty("netshieldParallelBeta").orNull == "true") {
+        applicationIdSuffix = ".beta"
+        manifestPlaceholders["netshieldInstallLabel"] = "درع الشبكة - Beta"
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
