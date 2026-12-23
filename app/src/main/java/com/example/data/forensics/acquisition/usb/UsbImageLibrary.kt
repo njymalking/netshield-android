@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.usb
 
 import android.content.Context
+import com.example.data.forensics.acquisition.PrivateSessionPaths
 import com.example.data.forensics.acquisition.VerifiedSessionManifest
 import android.net.Uri
 import android.provider.DocumentsContract
@@ -24,7 +25,7 @@ internal data class SavedUsbImage(
 
 /** Reads only the app-owned lab session directory; never deletes or modifies the source image. */
 internal class UsbImageLibrary(private val context: Context) {
-    private val root = File(context.filesDir, "usb_lab_images")
+    private val root get() = PrivateSessionPaths.root(context.filesDir, "usb_lab_images")
     private val resolver = context.contentResolver
 
     private fun directory(id: String): File {

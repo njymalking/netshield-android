@@ -76,7 +76,8 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberEmerald
 import kotlinx.coroutines.launch
 
-fun LazyListScope.acquisitionSectionItems(
+internal fun LazyListScope.acquisitionSectionItems(
+    logicalV2: LogicalV2Controller,
     isAcquiring: Boolean,
     lastResult: LogicalArchiveResult?,
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit,
@@ -102,7 +103,7 @@ fun LazyListScope.acquisitionSectionItems(
         )
     }
     item {
-        LogicalAcquisitionV2Card()
+        LogicalAcquisitionV2Card(logicalV2)
     }
     item { AcquisitionCenterHeading("٢ — وسائط USB", "اكتشاف وإذن وتصوير مختبري؛ لا تستخدم أدلة فعلية قبل التحقق الميداني.") }
     item {
@@ -112,7 +113,11 @@ fun LazyListScope.acquisitionSectionItems(
         UsbImagingLabCard()
     }
     item { AcquisitionCenterHeading("٣ — مكتبة الجلسات", "إعادة التحقق والتصدير من النتائج المحفوظة.") }
-    item { LogicalSessionLibraryCard() }
+    item {
+        if (logicalV2.busy) Text("استحواذ V2 جارٍ؛ لا تعتمد الجلسة قبل اكتمالها.")
+        logicalV2.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        LogicalSessionLibraryCard()
+    }
     item {
         UsbImageLibraryCard()
     }

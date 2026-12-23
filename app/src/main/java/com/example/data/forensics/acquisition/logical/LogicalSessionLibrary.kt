@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.logical
 
 import android.content.Context
+import com.example.data.forensics.acquisition.PrivateSessionPaths
 import com.example.data.forensics.acquisition.VerifiedSessionManifest
 import android.net.Uri
 import android.os.Environment
@@ -14,12 +15,12 @@ import org.json.JSONObject
 
 internal data class LogicalSavedSession(
     val id: String, val count: Int, val size: Long, val skipped: Int,
-    val complete: Boolean, val eligible: Boolean
+    val complete: Boolean, val eligible: Boolean, val reason: String? = null
 )
 internal data class LogicalLibraryProgress(val files: Int, val totalFiles: Int, val bytes: Long, val totalBytes: Long)
 
 internal class LogicalSessionLibrary(private val context: Context) {
-    private val root = File(context.filesDir, "logical_v2")
+    private val root get() = PrivateSessionPaths.root(context.filesDir, "logical_v2")
     private val resolver = context.contentResolver
 
     private data class Snapshot(val directory: File, val summary: LogicalSavedSession,
@@ -28,18 +29,19 @@ internal class LogicalSessionLibrary(private val context: Context) {
     private fun directory(id: String): File {
         require(UUID.fromString(id).toString() == id)
         val dir = File(root, id)
-        require(dir.isDirectory && dir.canonicalFile == dir.absoluteFile && dir.canonicalFile.parentFile == root.canonicalFile)
+        require(dir.isDirectory && dir.canonicalFile == dir.absoluteFile && dir.canonicalFile.parentFile == root.canonicalFile) { "SESSION_PATH_INVALID" }
         return dir
     }
 
     private fun snapshot(id: String): Snapshot {
         val dir = directory(id)
         val file = File(dir, "manifest.json")
-        require(file.isFile && file.canonicalFile == file.absoluteFile && file.length() in 1L..(32L * 1024 * 1024))
+        require(file.isFile) { "MANIFEST_MISSING" }
+        require(file.canonicalFile == file.absoluteFile && file.length() in 1L..(32L * 1024 * 1024)) { "MANIFEST_PATH_OR_SIZE_INVALID" }
         val raw = file.readBytes()
         require(raw.size <= 32 * 1024 * 1024)
         val manifest = JSONObject(String(raw, Charsets.UTF_8))
-        require(manifest.getString("schema") == "netshield-logical-directory/2" && manifest.getString("sessionId") == id)
+        require(manifest.getString("schema") == "netshield-logical-directory/2" && manifest.getString("sessionId") == id) { "MANIFEST_ID_OR_SCHEMA_INVALID" }
         val count = manifest.getInt("fileCount")
         val size = manifest.getLong("totalBytes")
         val skipped = manifest.getInt("skippedCount")
@@ -50,9 +52,11 @@ internal class LogicalSessionLibrary(private val context: Context) {
             val item = items.getJSONObject(i)
             LogicalPayloadRecord(item.getString("storedName"), item.getLong("size"), item.getString("sha256").lowercase(Locale.ROOT))
         }
-        LogicalSessionValidator.validate(records, count, size, complete, skipped)
-        LogicalSessionValidator.validateLayout(dir, records)
-        return Snapshot(dir, LogicalSavedSession(id, count, size, skipped, complete, records.isNotEmpty()), records, raw)
+        try { LogicalSessionValidator.validate(records, count, size, complete, skipped) }
+        catch (e: IllegalArgumentException) { throw IllegalArgumentException("MANIFEST_RECORDS_INVALID", e) }
+        try { LogicalSessionValidator.validateLayout(dir, records) }
+        catch (e: IllegalArgumentException) { throw IllegalArgumentException("PAYLOAD_LAYOUT_INVALID", e) }
+        return Snapshot(dir, LogicalSavedSession(id, count, size, skipped, complete, records.isNotEmpty(), if (records.isEmpty()) "NO_VERIFIED_FILES" else null), records, raw)
     }
 
     fun list(): List<LogicalSavedSession> = root.listFiles().orEmpty()
@@ -60,7 +64,8 @@ internal class LogicalSessionLibrary(private val context: Context) {
         .sortedByDescending { it.lastModified() }.take(100)
         .map { dir ->
             runCatching { snapshot(dir.name).summary }.getOrElse {
-                LogicalSavedSession(dir.name, 0, 0, 0, false, false)
+                val reason = it.message?.takeIf { m -> m in setOf("SESSION_PATH_INVALID", "MANIFEST_MISSING", "MANIFEST_PATH_OR_SIZE_INVALID", "MANIFEST_ID_OR_SCHEMA_INVALID", "MANIFEST_RECORDS_INVALID", "PAYLOAD_LAYOUT_INVALID") } ?: "MANIFEST_READ_FAILED"
+                LogicalSavedSession(dir.name, 0, 0, 0, false, false, reason)
             }
         }
 

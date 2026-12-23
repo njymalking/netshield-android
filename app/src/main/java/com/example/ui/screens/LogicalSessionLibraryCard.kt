@@ -112,7 +112,7 @@ internal fun LogicalSessionLibraryCard() {
                 HorizontalDivider()
                 OutlinedButton(enabled = !busy && pending == null, onClick = {
                     selectedId = if (selectedId == s.id) null else s.id
-                }, modifier = Modifier.fillMaxWidth()) { Text("جلسة ${s.id.take(8)} — ${s.count} ملف") }
+                }, modifier = Modifier.fillMaxWidth()) { Text("جلسة ${s.id.take(8)} — ${if (s.eligible || s.reason == "NO_VERIFIED_FILES") "${s.count} ملف" else "غير متحققة"}") }
                 if (selectedId == s.id) {
                     Text(s.id, style = MaterialTheme.typography.bodySmall)
                     Text(when {
@@ -120,7 +120,17 @@ internal fun LogicalSessionLibraryCard() {
                         s.complete -> "مكتملة حسب السجل — تحتاج إعادة تحقق."
                         else -> "جزئية حسب السجل — تجاوزات: ${s.skipped}."
                     })
-                    Text("${s.size} B")
+                    if (!s.eligible) Text(when (s.reason) {
+                        "MANIFEST_MISSING" -> "لم يُحفظ السجل النهائي؛ ربما انقطعت العملية."
+                        "SESSION_PATH_INVALID" -> "مسار الجلسة غير صالح."
+                        "MANIFEST_PATH_OR_SIZE_INVALID" -> "مسار السجل أو حجمه غير صالح."
+                        "MANIFEST_ID_OR_SCHEMA_INVALID" -> "معرف الجلسة أو نوع السجل غير مطابق."
+                        "MANIFEST_RECORDS_INVALID" -> "بيانات السجل غير متسقة."
+                        "PAYLOAD_LAYOUT_INVALID" -> "ملفات الجلسة ناقصة أو زائدة أو أحجامها غير مطابقة."
+                        "NO_VERIFIED_FILES" -> "لم ينجح استحواذ أي ملف؛ تجاوزات: ${s.skipped}."
+                        else -> "تعذرت قراءة سجل الجلسة."
+                    }, style = MaterialTheme.typography.bodySmall)
+                    Text(if (s.eligible || s.reason == "NO_VERIFIED_FILES") "${s.size} B" else "الحجم غير مؤكد")
                     OutlinedButton(enabled = s.eligible && !busy, onClick = {
                         operation { check ->
                             val result = library.verify(s.id, check) { progress.value = it }

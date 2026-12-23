@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.usb
 
 import android.content.Context
+import com.example.data.forensics.acquisition.PrivateSessionPaths
 import android.os.StatFs
 import com.example.data.forensics.acquisition.AcquisitionDestination
 import com.example.data.forensics.acquisition.AcquisitionManager
@@ -41,7 +42,7 @@ internal object UsbImagingLab {
                 checkActive()
                 val capacity = source.sizeBytes
                 require(capacity in 1L..MAX_BYTES) { "Lab size limit: 8 GiB" }
-                val root = File(app.filesDir, "usb_lab_images")
+                val root = PrivateSessionPaths.root(app.filesDir, "usb_lab_images")
                 check(root.isDirectory || root.mkdirs()) { "Cannot prepare internal storage" }
                 check(StatFs(root.absolutePath).availableBytes >= capacity + RESERVE_BYTES) {
                     "Insufficient internal storage"

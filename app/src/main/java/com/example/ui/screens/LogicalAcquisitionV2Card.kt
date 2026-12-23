@@ -40,26 +40,56 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+internal class LogicalV2Controller(private val context: android.content.Context, private val scope: kotlinx.coroutines.CoroutineScope) {
+    var busy by mutableStateOf(false)
+        private set
+    var message by mutableStateOf<String?>(null)
+        private set
+    private val cancel = AtomicBoolean(false)
+    val updates = MutableStateFlow<LogicalV2Progress?>(null)
+    fun cancel() { cancel.set(true) }
+    fun start(files: List<Uri>, tree: Uri?) {
+        if (busy) return
+        busy = true
+        cancel.set(false)
+        updates.value = null
+        message = "جاري الاستحواذ والتحقق…"
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val job = currentCoroutineContext()
+                    var last = 0L
+                    LogicalAcquisitionV2.acquire(context, files, tree, true, {
+                        job.ensureActive()
+                        if (cancel.get()) throw CancellationException("Cancelled")
+                    }, { update ->
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now - last >= 150L || update.phase == "VERIFY") {
+                            updates.value = update
+                            last = now
+                        }
+                    })
+                }
+                message = "جلسة: ${result.id}\n${if (result.complete) "اكتملت ضمن الاختيار" else "استحواذ جزئي"}\nملفات متحققة: ${result.files}، بايتات: ${result.bytes}، تجاوزات: ${result.skipped}" +
+                    (result.firstOmission?.let { "\nأول سبب للتجاوز: $it" } ?: "")
+            } catch (e: CancellationException) {
+                message = "أُلغي الاستحواذ؛ لا تعتمد الجلسة غير المكتملة."
+                currentCoroutineContext().ensureActive()
+            } catch (e: Exception) {
+                message = "لم تكتمل العملية: ${e.message ?: e.javaClass.simpleName}"
+            } finally { busy = false }
+        }
+    }
+}
+
 @Composable
-internal fun LogicalAcquisitionV2Card() {
-    val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val owner = LocalLifecycleOwner.current
+internal fun LogicalAcquisitionV2Card(controller: LogicalV2Controller) {
     var files by remember { mutableStateOf<List<Uri>>(emptyList()) }
     var tree by remember { mutableStateOf<Uri?>(null) }
     var authorized by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf<String?>(null) }
-    val cancel = remember { AtomicBoolean(false) }
-    DisposableEffect(owner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) cancel.set(true)
-        }
-        owner.lifecycle.addObserver(observer)
-        onDispose { cancel.set(true); owner.lifecycle.removeObserver(observer) }
-    }
-    val updates = remember { MutableStateFlow<LogicalV2Progress?>(null) }
-    val progress by updates.collectAsState()
+    val busy = controller.busy
+    val message = controller.message
+    val progress by controller.updates.collectAsState()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
         files = it
         authorized = false
@@ -81,42 +111,13 @@ internal fun LogicalAcquisitionV2Card() {
                 Text("أؤكد أنني مخول بجمع البيانات المختارة.")
             }
             OutlinedButton(enabled = !busy && authorized && (files.isNotEmpty() || tree != null), onClick = {
-                val selected = files.toList()
-                val selectedTree = tree
-                busy = true
+                controller.start(files.toList(), tree)
                 authorized = false
-                cancel.set(false)
-                updates.value = null
-                message = "جاري الاستحواذ والتحقق…"
-                scope.launch {
-                    try {
-                        val result = withContext(Dispatchers.IO) {
-                            val job = currentCoroutineContext()
-                            var last = 0L
-                            LogicalAcquisitionV2.acquire(context, selected, selectedTree, true, {
-                                job.ensureActive()
-                                if (cancel.get()) throw CancellationException("Cancelled")
-                            }, { update ->
-                                val now = android.os.SystemClock.elapsedRealtime()
-                                if (now - last >= 150L || update.phase == "VERIFY") {
-                                    updates.value = update
-                                    last = now
-                                }
-                            })
-                        }
-                        message = "جلسة: ${result.id}\n${if (result.complete) "اكتملت ضمن الاختيار" else "استحواذ جزئي"}\nملفات متحققة: ${result.files}، بايتات: ${result.bytes}، تجاوزات: ${result.skipped}"
-                    } catch (e: CancellationException) {
-                        message = "أُلغي الاستحواذ؛ لا تعتمد الجلسة غير المكتملة."
-                        currentCoroutineContext().ensureActive()
-                    } catch (e: Exception) {
-                        message = "لم تكتمل العملية: ${e.message ?: e.javaClass.simpleName}"
-                    } finally { busy = false }
-                }
             }) { Text("بدء الاستحواذ المتقدم") }
             if (busy) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 progress?.let { Text("ملفات متحققة: ${it.files} — بايتات معالجة: ${it.bytes} — ${it.phase}") }
-                OutlinedButton(onClick = { cancel.set(true) }) { Text("إلغاء") }
+                OutlinedButton(onClick = { controller.cancel() }) { Text("إلغاء") }
             }
             message?.let { Text(it) }
         }

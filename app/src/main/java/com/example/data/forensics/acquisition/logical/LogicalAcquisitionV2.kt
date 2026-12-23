@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.logical
 
 import android.content.Context
+import com.example.data.forensics.acquisition.PrivateSessionPaths
 import android.database.Cursor
 import android.net.Uri
 import android.os.StatFs
@@ -16,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class LogicalV2Result(val id: String, val files: Int, val bytes: Long, val complete: Boolean, val skipped: Int)
+internal data class LogicalV2Result(val id: String, val files: Int, val bytes: Long, val complete: Boolean, val skipped: Int, val firstOmission: String? = null)
 internal data class LogicalV2Progress(val files: Int, val bytes: Long, val phase: String)
 
 /** Explicit SAF grants only; destination is private internal storage, never a selected source tree. */
@@ -64,17 +65,30 @@ internal object LogicalAcquisitionV2 {
                 var mime: String? = null
                 var size: Long? = null
                 var modified: Long? = null
-                val projection = arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                resolver.query(uri, projection, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        name = cursor.string(OpenableColumns.DISPLAY_NAME)
-                        mime = cursor.string(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                        size = cursor.long(OpenableColumns.SIZE)?.takeIf { it >= 0 }
-                        modified = cursor.long(DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.takeIf { it > 0 }
+                // Optional DocumentsContract columns are not supported by every provider.
+                try {
+                    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            name = cursor.string(OpenableColumns.DISPLAY_NAME)
+                            size = cursor.long(OpenableColumns.SIZE)?.takeIf { it >= 0 }
+                        }
                     }
-                }
-                return Metadata(name?.take(4096), (mime ?: resolver.getType(uri))?.take(256), size, modified)
+                } catch (e: CancellationException) { throw e }
+                catch (e: SecurityException) { throw e }
+                catch (_: IllegalArgumentException) { /* Unknown metadata; stream limits still apply. */ }
+                try {
+                    resolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) modified = cursor.long(DocumentsContract.Document.COLUMN_LAST_MODIFIED)?.takeIf { it > 0 }
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: SecurityException) { throw e }
+                catch (_: IllegalArgumentException) { /* Optional metadata unavailable. */ }
+                catch (_: UnsupportedOperationException) { /* Optional metadata unavailable. */ }
+                try { mime = resolver.getType(uri) }
+                catch (e: CancellationException) { throw e }
+                catch (e: SecurityException) { throw e }
+                catch (_: IllegalArgumentException) { /* Optional metadata unavailable. */ }
+                return Metadata(name?.take(4096), mime?.take(256), size, modified)
             }
             fun walk(parent: String, prefix: String, depth: Int) {
                 checkActive()
@@ -124,7 +138,7 @@ internal object LogicalAcquisitionV2 {
             checkActive()
             require(targets.isNotEmpty()) { "No eligible selected documents" }
             val started = System.currentTimeMillis()
-            val root = File(context.filesDir, "logical_v2")
+            val root = PrivateSessionPaths.root(context.filesDir, "logical_v2")
             check(root.isDirectory || root.mkdirs())
             val id = UUID.randomUUID().toString()
             val folder = File(root, id)
@@ -188,9 +202,9 @@ internal object LogicalAcquisitionV2 {
                     total += copy.size
                     completed++
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) {
+                catch (e: Exception) {
                     if (final.exists()) throw IOException("Cannot safely finalize session after a payload error")
-                    omit(meta?.name ?: target.path, "READ_WRITE_OR_VERIFICATION_FAILED")
+                    omit(meta?.name ?: target.path, "READ_WRITE_OR_VERIFICATION_FAILED:" + e.javaClass.simpleName)
                 } finally {
                     attemptedBytes += observed
                     if (part.exists() && !part.delete()) throw IOException("Cannot remove incomplete staging output")
@@ -212,7 +226,7 @@ internal object LogicalAcquisitionV2 {
             FileOutputStream(temp).use { it.write(raw); it.fd.sync() }
             check(temp.readBytes().contentEquals(raw))
             check(temp.renameTo(saved))
-            return LogicalV2Result(id, completed, total, skipped == 0 && completed == targets.size, skipped)
+            return LogicalV2Result(id, completed, total, skipped == 0 && completed == targets.size, skipped, omissions.optJSONObject(0)?.optString("reason"))
         } finally { running.set(false) }
     }
 
