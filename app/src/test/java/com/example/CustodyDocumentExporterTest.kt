@@ -52,10 +52,12 @@ class CustodyDocumentExporterTest {
         assertTrue(text.contains("الحدث رقم 100"))
         assertEquals(100, Regex("بصمة الحدث:").findAll(text).count())
         val ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-        assertEquals(100, document.getElementsByTagNameNS(ns, "tbl").length)
+        assertEquals(101, document.getElementsByTagNameNS(ns, "tbl").length)
         assertEquals(1100, document.getElementsByTagNameNS(ns, "cantSplit").length)
         assertTrue(document.getElementsByTagNameNS(ns, "keepNext").length >= 100)
-        assertEquals(100, document.getElementsByTagNameNS(ns, "bidiVisual").length)
+        assertEquals(101, document.getElementsByTagNameNS(ns, "bidiVisual").length)
+        assertTrue(text.contains("الملحق الفني للتوقيع"))
+        assertEquals(1, document.getElementsByTagNameNS(ns, "tblHeader").length)
         assertTrue(document.getElementsByTagNameNS("http://schemas.openxmlformats.org/wordprocessingml/2006/main", "bidi").length > 100)
     }
 
