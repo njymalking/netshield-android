@@ -93,6 +93,12 @@ jobs:
       - name: Test CI dependency recovery policy
         run: bash ci/test-gradle-recovery.sh
 
+      - name: Test independent custody verification
+        run: |
+          python3 -m venv "$RUNNER_TEMP/custody-verify"
+          "$RUNNER_TEMP/custody-verify/bin/python" -m pip install cryptography==46.0.5
+          "$RUNNER_TEMP/custody-verify/bin/python" tools/verify_custody.py --self-test
+
       - name: Run unit tests
         run: bash ci/run-gradle.sh :app:testDebugUnitTest
 
