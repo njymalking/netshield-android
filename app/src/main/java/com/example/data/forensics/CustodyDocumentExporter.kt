@@ -19,7 +19,7 @@ object CustodyDocumentExporter {
         "json" -> json.toByteArray(Charsets.UTF_8)
         "pdf" -> pdf(lines(json))
         "docx" -> docx(lines(json))
-        "zip" -> archive(mapOf("custody.json" to render(json, "json"), "custody.pdf" to render(json, "pdf"), "custody.docx" to render(json, "docx")))
+        "zip" -> evidenceArchive(json)
         else -> error("Unsupported report format")
     }
 
@@ -182,6 +182,32 @@ object CustodyDocumentExporter {
             "_rels/.rels" to """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>""".toByteArray(),
             "word/document.xml" to """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$body<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="900" w:bottom="900" w:left="900"/></w:sectPr></w:body></w:document>""".toByteArray(Charsets.UTF_8)
         ))
+    }
+
+    private fun evidenceArchive(json: String): ByteArray {
+        val entries = linkedMapOf("custody.json" to render(json, "json"),
+            "custody.pdf" to render(json, "pdf"), "custody.docx" to render(json, "docx"))
+        val signature = JSONObject(json).optJSONObject("headSignature")
+        if (signature != null) {
+            entries["Signature.json"] = signature.toString(2).toByteArray(Charsets.UTF_8)
+            val key = signature.optString("publicKeyBase64")
+            if (key.isNotBlank()) {
+                entries["Public-Key.pem"] = ("-----BEGIN PUBLIC KEY-----\n" +
+                    key.chunked(64).joinToString("\n") + "\n-----END PUBLIC KEY-----\n").toByteArray(Charsets.UTF_8)
+            }
+        }
+        entries["Verification-Guide.txt"] = """Verify SHA256SUMS.txt against the extracted files.
+Use tools/verify_custody.py from the NetShield repository to verify custody.json.
+Compare the public key fingerprint with an independently trusted reference.
+The checksum manifest is not signed. PDF and DOCX are unsigned derivatives.
+A valid ledger signature does not establish legal identity or source-device integrity.
+""".toByteArray(Charsets.UTF_8)
+        val manifest = entries.entries.joinToString("\n", postfix = "\n") { (name, bytes) ->
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            digest.joinToString("") { "%02x".format(it.toInt() and 255) } + "  " + name
+        }
+        entries["SHA256SUMS.txt"] = manifest.toByteArray(Charsets.UTF_8)
+        return archive(entries)
     }
 
     private fun archive(entries: Map<String, ByteArray>): ByteArray {
