@@ -100,6 +100,9 @@ fun LazyListScope.acquisitionSectionItems(
         )
     }
     item {
+        LogicalAcquisitionV2Card()
+    }
+    item {
         UsbOtgInventoryCard()
     }
     item {
