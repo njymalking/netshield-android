@@ -71,7 +71,7 @@ internal fun LogicalAcquisitionV2Card() {
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("الاستحواذ المنطقي المتقدم V2", style = MaterialTheme.typography.titleMedium)
-            Text("يجمع الملفات المختارة فقط داخل مساحة التطبيق الخاصة، بحد 2 GiB لكل ملف و8 GiB إجمالاً و2000 ملف. ليس تصويراً كاملاً للهاتف. لا يغطي بيانات التطبيقات الخاصة. تصدير جلسات V2 وإدارتها لاحقاً؛ استخدم ZIP التقليدي إذا احتجت إلى ملف قابل للمشاركة الآن.", style = MaterialTheme.typography.bodySmall)
+            Text("يجمع الملفات المختارة فقط داخل مساحة التطبيق الخاصة، بحد 2 GiB لكل ملف و8 GiB إجمالاً و2000 ملف. ليس تصويراً كاملاً للهاتف. لا يغطي بيانات التطبيقات الخاصة. تحقق من الجلسات المحفوظة وصدّرها من مكتبة جلسات V2 أدناه.", style = MaterialTheme.typography.bodySmall)
             OutlinedButton(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) { Text("اختيار ملفات") }
             OutlinedButton(enabled = !busy, onClick = { folder.launch(null) }) { Text("اختيار مجلد") }
             Text("ملفات: ${files.size} — مجلد: ${if (tree == null) "غير محدد" else "محدد"}")

@@ -84,6 +84,8 @@ fun LazyListScope.acquisitionSectionItems(
     onAnalyzeArchiveUri: (Uri) -> Unit = {},
     onRegisterArchiveAsEvidence: (Uri) -> Unit
 ) {
+    item { AcquisitionCenterHeading("مركز الاستحواذ الجنائي", "اختر المسار المناسب للأدلة المصرح بها. التحقق من المخرجات لا يعني اكتمال المصدر.") }
+    item { AcquisitionCenterHeading("١ — الاستحواذ المنطقي", "لقطة تشخيصية، ZIP تقليدي، أو V2 للملفات المختارة.") }
     item {
         DiagnosticSnapshotCard(
             isAcquiring = isAcquiring,
@@ -102,17 +104,29 @@ fun LazyListScope.acquisitionSectionItems(
     item {
         LogicalAcquisitionV2Card()
     }
+    item { AcquisitionCenterHeading("٢ — وسائط USB", "اكتشاف وإذن وتصوير مختبري؛ لا تستخدم أدلة فعلية قبل التحقق الميداني.") }
     item {
         UsbOtgInventoryCard()
     }
     item {
         UsbImagingLabCard()
     }
+    item { AcquisitionCenterHeading("٣ — مكتبة الجلسات", "إعادة التحقق والتصدير من النتائج المحفوظة.") }
+    item { LogicalSessionLibraryCard() }
     item {
         UsbImageLibraryCard()
     }
+    item { AcquisitionCenterHeading("٤ — أدوات المختبر الخارجية", "مسار منفصل عن محركات الاستحواذ الأصلية.") }
     item {
         TermuxAcquisitionCard()
+    }
+}
+
+@Composable
+private fun AcquisitionCenterHeading(title: String, detail: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge, color = CyberCyan)
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
