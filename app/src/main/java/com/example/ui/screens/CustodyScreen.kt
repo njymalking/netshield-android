@@ -125,7 +125,30 @@ fun CustodyScreen(
             exportScope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val bytes = com.example.data.forensics.CustodyDocumentExporter.render(payload, exportFormat)
+                        val root = org.json.JSONObject(payload)
+                        val all = root.getJSONArray("events")
+                        val selectedCode = evidenceList.firstOrNull { it.id == uiState.selectedEvidenceFilterId }?.evidenceCode
+                        if (selectedCode != null) {
+                            val subset = org.json.JSONArray()
+                            for (i in 0 until all.length()) {
+                                val event = all.getJSONObject(i)
+                                if (event.optString("evidenceCode") == selectedCode) subset.put(event)
+                            }
+                            root.put("events", subset)
+                            root.put("exportedEventsCount", subset.length())
+                        }
+                        uiState.headSignature?.let { sig ->
+                            if (sig.verifiedLocally && sig.publicKeyBase64.isNotBlank()) {
+                                root.put("headSignature", org.json.JSONObject()
+                                    .put("algorithm", sig.algorithm)
+                                    .put("signedPayload", sig.signedPayload)
+                                    .put("signatureBase64", sig.signatureBase64)
+                                    .put("publicKeyBase64", sig.publicKeyBase64)
+                                    .put("publicKeyFingerprintSha256", sig.publicKeyFingerprintSha256)
+                                    .put("scope", "Previously signed global head; may not match exported subset or current head"))
+                            }
+                        }
+                        val bytes = com.example.data.forensics.CustodyDocumentExporter.render(root.toString(2), exportFormat)
                         val resolver = context.contentResolver
                         val digest = MessageDigest.getInstance("SHA-256")
                         val expected = digest.digest(bytes)
@@ -578,6 +601,8 @@ private fun AppendCustodyDialog(
     var toHolder by remember { mutableStateOf("") }
     var purpose by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var fromLocation by remember { mutableStateOf("") }
+    var toLocation by remember { mutableStateOf("") }
 
     val caseEvidence = remember(evidenceList, selectedCaseId) {
         evidenceList.filter { it.caseId == selectedCaseId }
@@ -667,6 +692,18 @@ private fun AppendCustodyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
+                    value = fromLocation,
+                    onValueChange = { fromLocation = it },
+                    label = { Text("مكان التسليم / الموقع السابق") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = toLocation,
+                    onValueChange = { toLocation = it },
+                    label = { Text("مكان الاستلام / الموقع الجديد") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = purpose,
                     onValueChange = { purpose = it },
                     label = { Text("الغرض من الإجراء") },
@@ -684,7 +721,17 @@ private fun AppendCustodyDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(selectedCaseId, selectedEvidenceId, action, actor, fromHolder, toHolder, purpose, notes) },
+                enabled = actor.isNotBlank() && (action != CustodyAction.TRANSFERRED ||
+                    (selectedEvidenceId != null && fromHolder.isNotBlank() && toHolder.isNotBlank() &&
+                        fromLocation.isNotBlank() && toLocation.isNotBlank() && purpose.isNotBlank())),
+                onClick = {
+                    val recordedNotes = buildList {
+                        if (fromLocation.isNotBlank()) add("الموقع السابق: ${fromLocation.trim()}")
+                        if (toLocation.isNotBlank()) add("الموقع الجديد: ${toLocation.trim()}")
+                        if (notes.isNotBlank()) add(notes)
+                    }.joinToString("\n")
+                    onSave(selectedCaseId, selectedEvidenceId, action, actor, fromHolder, toHolder, purpose, recordedNotes)
+                },
                 modifier = Modifier.testTag("save_custody_event_button")
             ) { Text("تسجيل وإلحاق") }
         },

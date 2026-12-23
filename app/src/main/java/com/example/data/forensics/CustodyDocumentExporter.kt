@@ -30,6 +30,11 @@ object CustodyDocumentExporter {
             add("الأحداث المصدرة: ${events.length()} من ${root.getInt("totalChainEvents")}")
             add("نتيجة التحقق الداخلي وقت التصدير: ${if (root.getBoolean("chainVerified")) "سليمة" else "غير سليمة"}")
             add("قد يكون السجل مقتطفاً من السلسلة العامة؛ لا يمثل توقيعاً رقمياً على التقرير.")
+            root.optJSONObject("headSignature")?.let { sig ->
+                add("توقيع رأس عام سابق؛ قد لا يطابق المقتطف أو الرأس الحالي.")
+                add("بصمة المفتاح العام: ${sig.optString("publicKeyFingerprintSha256")}")
+                add("البيانات الموقعة: ${sig.optString("signedPayload")}")
+            }
             val fields = listOf("caseCode" to "القضية", "evidenceCode" to "الدليل", "timestampUtc" to "الوقت UTC", "action" to "الإجراء", "actor" to "المنفذ", "fromHolder" to "المسلّم", "toHolder" to "المستلم", "purpose" to "الغرض", "notes" to "الملاحظات", "previousHash" to "البصمة السابقة", "eventHash" to "بصمة الحدث")
             for (i in 0 until events.length()) {
                 val e = events.getJSONObject(i)
