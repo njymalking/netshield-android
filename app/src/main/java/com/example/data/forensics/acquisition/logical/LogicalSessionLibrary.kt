@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.logical
 
 import android.content.Context
+import com.example.data.forensics.acquisition.VerifiedSessionManifest
 import android.net.Uri
 import android.os.Environment
 import android.os.StatFs
@@ -76,6 +77,21 @@ internal class LogicalSessionLibrary(private val context: Context) {
         require(File(s.directory, "manifest.json").readBytes().contentEquals(s.manifest))
         LogicalSessionValidator.validateLayout(s.directory, s.records)
         return s.summary
+    }
+
+    fun verifiedManifest(id: String, checkActive: () -> Unit): VerifiedSessionManifest {
+        val s = snapshot(id)
+        require(s.summary.eligible)
+        for (record in s.records) {
+            checkActive()
+            LogicalSessionValidator.verifyPayload(s.directory, record, checkActive)
+        }
+        require(File(s.directory, "manifest.json").readBytes().contentEquals(s.manifest))
+        LogicalSessionValidator.validateLayout(s.directory, s.records)
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(s.manifest)
+            .joinToString("") { "%02x".format(it) }
+        return VerifiedSessionManifest(s.manifest.size.toLong(), hash, s.summary.size,
+            s.summary.count, s.summary.complete, s.summary.skipped)
     }
 
     /** Export only to a new folder on built-in primary shared storage, with explicit SAF permission. */

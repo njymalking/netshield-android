@@ -1,6 +1,7 @@
 package com.example.data.forensics.acquisition.usb
 
 import android.content.Context
+import com.example.data.forensics.acquisition.VerifiedSessionManifest
 import android.net.Uri
 import android.provider.DocumentsContract
 import com.example.data.forensics.acquisition.ImageSegmentSink
@@ -70,6 +71,22 @@ internal class UsbImageLibrary(private val context: Context) {
         }
         check(actual.equals(s.sha256, ignoreCase = true)) { "Stored image SHA-256 mismatch" }
         return actual
+    }
+
+    fun verifiedManifest(id: String, checkActive: () -> Unit): VerifiedSessionManifest {
+        val dir = directory(id)
+        val file = File(dir, "manifest.json")
+        require(file.isFile && file.canonicalFile == file.absoluteFile && file.length() in 1L..262144L)
+        require(dir.list()?.toSet() == setOf("image.img", "manifest.json"))
+        val raw = file.readBytes()
+        val s = inspect(id)
+        require(s.eligible && s.size in 1L..UsbImagingLab.MAX_BYTES)
+        val imageHash = verify(id, checkActive)
+        require(file.readBytes().contentEquals(raw))
+        require(dir.list()?.toSet() == setOf("image.img", "manifest.json"))
+        val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw)
+            .joinToString("") { "%02x".format(it) }
+        return VerifiedSessionManifest(raw.size.toLong(), hash, s.size, 1, true, 0, imageHash)
     }
 
     /** Restrict to Android's built-in primary shared storage, never removable USB.

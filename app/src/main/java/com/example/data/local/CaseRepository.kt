@@ -1,6 +1,11 @@
 package com.example.data.local
 
 import android.content.Context
+import com.example.data.forensics.acquisition.SessionEvidenceRef
+import com.example.data.forensics.acquisition.SessionEvidenceVerifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.room.withTransaction
@@ -203,6 +208,7 @@ class CaseRepository(
         notes: String,
         logCollectionCustody: Boolean = true
     ): Result<EvidenceEntity> = runCatching {
+        require(!SessionEvidenceRef.isReserved(sourceUri.trim())) { "استخدم تسجيل جلسة الاستحواذ المخصصة." }
         val cleanCode = evidenceCode.trim().uppercase(Locale.US)
         val cleanLabel = label.trim()
         val cleanHash = sha256.trim().lowercase(Locale.US)
@@ -265,6 +271,49 @@ class CaseRepository(
         saved
     }
 
+    /** Explicit registration after a full payload recheck; no schema migration needed. */
+    internal suspend fun registerAcquisitionSession(
+        context: Context, caseId: Long, session: SessionEvidenceRef, evidenceCode: String,
+        actor: String, acceptPartial: Boolean
+    ): Result<EvidenceEntity> = runCatching {
+        val code = evidenceCode.trim().uppercase(Locale.US)
+        val cleanActor = actor.trim()
+        validateCode(code, "رمز الدليل")
+        require(cleanActor.isNotEmpty())
+        val parent = caseDao.getCaseById(caseId) ?: error("القضية غير موجودة")
+        require(!parent.isArchived)
+        require(evidenceDao.getBySource(session.toString()) == null) { "الجلسة مسجلة مسبقاً." }
+        val checked = withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()
+            SessionEvidenceVerifier.inspect(context, session) { job.ensureActive() }
+        }
+        require(checked.complete || acceptPartial) { "يجب تأكيد تسجيل الجلسة الجزئية." }
+        db.withTransaction {
+            val live = caseDao.getCaseById(caseId) ?: error("القضية غير موجودة")
+            require(!live.isArchived)
+            require(evidenceDao.getBySource(session.toString()) == null) { "الجلسة مسجلة مسبقاً." }
+            require(evidenceDao.getByCode(code) == null) { "رمز الدليل مسجل مسبقاً." }
+            val now = System.currentTimeMillis()
+            val entity = EvidenceEntity(caseId = live.id, evidenceCode = code,
+                label = "سجل جلسة ${session.kind.segment} — ${if (checked.complete) "مكتملة ضمن النطاق" else "جزئية"}",
+                type = EvidenceType.DOCUMENT.name, sourceUri = session.toString(),
+                fileName = "manifest.json", fileSizeBytes = checked.manifestBytes,
+                sha256 = checked.manifestSha256, headerSignature = "NetShield session manifest",
+                collectedBy = cleanActor, notes = checked.description(),
+                integrityStatus = EvidenceIntegrity.VERIFIED.name, lastVerifiedAt = now,
+                createdAt = now, updatedAt = now)
+            val saved = entity.copy(id = evidenceDao.insert(entity))
+            caseDao.update(live.copy(updatedAt = now))
+            insertChainedCustodyInternal(live, saved, CustodyAction.COLLECTED, cleanActor,
+                "", cleanActor, "تسجيل جلسة محفوظة في القضية (وقت التسجيل لا وقت الاستحواذ)",
+                "Session: $session; ${checked.description()}")
+            insertChainedCustodyInternal(live, saved, CustodyAction.VERIFIED, cleanActor,
+                "", "", "التحقق من سجل الجلسة وجميع الملفات المرتبطة",
+                "SHA-256: ${checked.manifestSha256}; ${checked.description()}")
+            saved
+        }
+    }.onFailure { if (it is CancellationException) throw it }
+
     suspend fun updateEvidence(
         existing: EvidenceEntity,
         label: String,
@@ -298,8 +347,22 @@ class CaseRepository(
                 throw IllegalStateException("لا توجد بصمة مرجعية أو رابط ملف محفوظ للتحقق.")
             }
 
-            val inspection = inspectSafDocument(context, Uri.parse(ev.sourceUri))
-            val resultStatus = inspection.fold(
+            val resultStatus = if (SessionEvidenceRef.isReserved(ev.sourceUri)) {
+                withContext(Dispatchers.IO) {
+                    val job = currentCoroutineContext()
+                    try {
+                        val ref = SessionEvidenceRef.parse(ev.sourceUri)
+                        if (!SessionEvidenceVerifier.exists(context, ref)) EvidenceIntegrity.MISSING_SOURCE
+                        else {
+                            val checked = SessionEvidenceVerifier.inspect(context, ref) { job.ensureActive() }
+                            if (checked.manifestSha256.equals(ev.sha256, true) &&
+                                checked.manifestBytes == ev.fileSizeBytes) EvidenceIntegrity.VERIFIED
+                            else EvidenceIntegrity.MISMATCH
+                        }
+                    } catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { EvidenceIntegrity.MISMATCH }
+                }
+            } else inspectSafDocument(context, Uri.parse(ev.sourceUri)).fold(
                 onSuccess = { info ->
                     if (info.sha256.equals(ev.sha256, ignoreCase = true) && info.fileSizeBytes == ev.fileSizeBytes) {
                         EvidenceIntegrity.VERIFIED
@@ -319,8 +382,8 @@ class CaseRepository(
                     actor = ev.collectedBy.ifBlank { parentCase.investigatorName },
                     fromHolder = "",
                     toHolder = "",
-                    purpose = "إعادة التحقق من سلامة البصمة SHA-256",
-                    notes = "النتيجة: ${resultStatus.labelAr}"
+                    purpose = if (SessionEvidenceRef.isReserved(ev.sourceUri)) "إعادة تحقق من سجل الجلسة وجميع الملفات" else "إعادة التحقق من سلامة البصمة SHA-256",
+                    notes = "النتيجة: ${resultStatus.labelAr}; SHA-256 المرجعية: ${ev.sha256}"
                 )
             }
             resultStatus

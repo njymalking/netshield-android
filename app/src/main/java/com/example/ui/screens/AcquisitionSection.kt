@@ -116,7 +116,9 @@ fun LazyListScope.acquisitionSectionItems(
     item {
         UsbImageLibraryCard()
     }
-    item { AcquisitionCenterHeading("٤ — أدوات المختبر الخارجية", "مسار منفصل عن محركات الاستحواذ الأصلية.") }
+    item { AcquisitionCenterHeading("٤ — الأدلة وسلسلة الحيازة", "اربط الجلسات المتحققة بالقضايا مع توثيق حالتها.") }
+    item { AcquisitionCustodyCard() }
+    item { AcquisitionCenterHeading("٥ — أدوات المختبر الخارجية", "مسار منفصل عن محركات الاستحواذ الأصلية.") }
     item {
         TermuxAcquisitionCard()
     }
