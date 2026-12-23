@@ -200,22 +200,25 @@ jobs:
             --v4-signing-enabled false --out signed/app-debug.apk ci-input/app-debug.apk
           unset SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS
           "$signer" verify --verbose --print-certs signed/app-debug.apk > signed/APK-CERTIFICATE.txt
-          # apksigner may include signer DN in the digest label on newer SDKs.
-          mapfile -t fingerprints < <(awk '
-            /^Signer #[0-9]+ (certificate SHA-256 digest|certificate SHA-256 digest \([^)]*\)): / {
-              sub(/^[^:]*: /, ""); gsub(/[[:space:]:]/, ""); print tolower($0)
-            }
+          # Support legacy and scheme-qualified apksigner certificate labels.
+          # Require one reported signer and every extracted certificate to match.
+          mapfile -t signer_counts < <(sed -nE 's/^Number of signers: ([0-9]+)[[:space:]]*$/\1/p' signed/APK-CERTIFICATE.txt)
+          mapfile -t fingerprints < <(sed -nE '
+            s/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\1/p
+            s/^V[0-9]+(\.[0-9]+)? Signer: certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\2/p
           ' signed/APK-CERTIFICATE.txt)
-          if [[ "${#fingerprints[@]}" != 1 ]]; then
-            echo "::error::Expected exactly one signer certificate digest; found ${#fingerprints[@]}"
+          if [[ "${#signer_counts[@]}" != 1 || "${signer_counts[0]:-}" != 1 || "${#fingerprints[@]}" == 0 ]]; then
+            echo '::error::Unable to establish exactly one APK signer and its certificate'
             cat signed/APK-CERTIFICATE.txt
             exit 1
           fi
-          [[ "${fingerprints[0]}" =~ ^[0-9a-f]{64}$ && "${fingerprints[0]}" == "$expected" ]] || {
-            echo '::error::APK signer certificate differs from pinned identity'
-            cat signed/APK-CERTIFICATE.txt
-            exit 1
-          }
+          for fingerprint in "${fingerprints[@]}"; do
+            [[ "${fingerprint,,}" == "$expected" ]] || {
+              echo '::error::APK signer certificate differs from pinned identity'
+              cat signed/APK-CERTIFICATE.txt
+              exit 1
+            }
+          done
           echo 'APK signer certificate matches pinned identity'
           package=com.aistudio.netshield.kqzrmx
           if [[ "$PACKAGE_MODE" == parallel ]]; then package="$package.beta"; fi
