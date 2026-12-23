@@ -1,6 +1,8 @@
 package com.example.data.forensics
 
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
 import android.text.Layout
 import android.text.StaticLayout
@@ -31,7 +33,11 @@ object CustodyDocumentExporter {
             add("نتيجة التحقق الداخلي وقت التصدير: ${if (root.getBoolean("chainVerified")) "سليمة" else "غير سليمة"}")
             add("قد يكون السجل مقتطفاً من السلسلة العامة؛ لا يمثل توقيعاً رقمياً على التقرير.")
             root.optJSONObject("headSignature")?.let { sig ->
-                add("توقيع رأس عام سابق؛ قد لا يطابق المقتطف أو الرأس الحالي.")
+                val last = if (events.length() > 0) events.getJSONObject(events.length() - 1) else null
+                val expected = last?.let { "netshield-custody-head/v1|seq=${it.optLong("sequence")}|hash=${it.optString("eventHash")}" }
+                add(if (expected != null && sig.optString("signedPayload") == expected && events.length() == root.getInt("totalChainEvents"))
+                    "النص الموقّع يطابق رأس السجل الكامل؛ يلزم التحقق المستقل من التوقيع."
+                    else "التوقيع لا يثبت اكتمال المقتطف أو مطابقته للرأس الحالي.")
                 add("بصمة المفتاح العام: ${sig.optString("publicKeyFingerprintSha256")}")
                 add("البيانات الموقعة: ${sig.optString("signedPayload")}")
             }
@@ -39,7 +45,16 @@ object CustodyDocumentExporter {
             for (i in 0 until events.length()) {
                 val e = events.getJSONObject(i)
                 add("الحدث رقم ${e.getLong("sequence")}")
-                fields.forEach { (key, label) -> add("$label: ${e.optString(key).ifBlank { "غير مسجل" }}") }
+                fields.forEach { (key, label) ->
+                    val raw = e.optString(key)
+                    val value = if (key == "action") when (raw) {
+                        "COLLECTED" -> "جمع الدليل"
+                        "VERIFIED" -> "التحقق من البصمة"
+                        "TRANSFERRED" -> "نقل الحيازة"
+                        else -> raw
+                    } else raw
+                    add("$label: ${value.ifBlank { "غير مسجل" }}")
+                }
                 add("")
             }
             add("سجل كاشف للتلاعب، وليس إثباتاً مستقلاً للهوية أو توقيعاً قانونياً.")
@@ -49,32 +64,60 @@ object CustodyDocumentExporter {
     private fun pdf(lines: List<String>): ByteArray {
         val doc = PdfDocument()
         val out = ByteArrayOutputStream()
-        val paint = TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(20, 40, 60); textSize = 11f }
-        var number = 1
-        var page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, number).create())
-        var y = 36f
+        val navy = Color.rgb(21, 54, 77)
+        val chrome = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = navy; textSize = 10f }
+        var number = 0
+        fun newPage(): PdfDocument.Page {
+            val p = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, ++number).create())
+            p.canvas.drawRect(36f, 30f, 559f, 33f, chrome)
+            p.canvas.drawText("NETSHIELD | DIGITAL FORENSICS", 36f, 22f, chrome)
+            p.canvas.drawRect(36f, 804f, 559f, 805f, chrome)
+            p.canvas.drawText("NETSHIELD | " + number, 36f, 821f, chrome)
+            return p
+        }
+        fun layout(line: String): StaticLayout {
+            val heading = line.startsWith("الحدث رقم ") || line.startsWith("درع الشبكة")
+            val technical = line.startsWith("بصمة") || line.startsWith("البصمة") || line.startsWith("البيانات الموقعة")
+            val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = navy
+                textSize = if (heading) 15f else if (technical) 10f else 12f
+                typeface = if (heading) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            }
+            return StaticLayout.Builder.obtain(line, 0, line.length, paint, 507)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setTextDirection(TextDirectionHeuristics.RTL).build()
+        }
+        val groups = mutableListOf<MutableList<String>>()
+        lines.forEach { line ->
+            if (groups.isEmpty() || line.startsWith("الحدث رقم ")) groups.add(mutableListOf())
+            groups.last().add(line)
+        }
+        var page = newPage()
+        var y = 48f
         try {
-            for (line in lines) {
-                val layout = StaticLayout.Builder.obtain(line, 0, line.length, paint, 523)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL)
-                    .setTextDirection(TextDirectionHeuristics.RTL).build()
-                for (i in 0 until layout.lineCount) {
-                    val top = layout.getLineTop(i)
-                    val height = layout.getLineBottom(i) - top
-                    if (y + height > 800f) {
-                        doc.finishPage(page)
-                        page = doc.startPage(PdfDocument.PageInfo.Builder(595, 842, ++number).create())
-                        y = 36f
-                    }
-                    val canvas = page.canvas
-                    canvas.save()
-                    canvas.clipRect(36f, y, 559f, y + height)
-                    canvas.translate(36f, y - top)
-                    layout.draw(canvas)
-                    canvas.restore()
-                    y += height
+            for (group in groups) {
+                val layouts = group.map { layout(it) }
+                val height = layouts.sumOf { it.height + 3 }
+                if (height <= 744 && y + height > 792f) {
+                    doc.finishPage(page); page = newPage(); y = 48f
                 }
-                y += 5f
+                for (l in layouts) {
+                    for (i in 0 until l.lineCount) {
+                        val top = l.getLineTop(i)
+                        val h = l.getLineBottom(i) - top
+                        if (y + h > 792f) {
+                            doc.finishPage(page); page = newPage(); y = 48f
+                        }
+                        val canvas = page.canvas
+                        canvas.save()
+                        canvas.clipRect(44f, y, 551f, y + h)
+                        canvas.translate(44f, y - top)
+                        l.draw(canvas)
+                        canvas.restore()
+                        y += h
+                    }
+                    y += 3f
+                }
             }
         } finally { doc.finishPage(page) }
         try { doc.writeTo(out); return out.toByteArray() } finally { doc.close() }
