@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
-import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.MessageDigest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -99,17 +108,74 @@ fun CustodyScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<CustodyEventEntity?>(null) }
 
-    LaunchedEffect(uiState.exportedJson) {
-        val json = uiState.exportedJson ?: return@LaunchedEffect
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
-            putExtra(Intent.EXTRA_SUBJECT, "NetShield Chain of Custody Ledger")
-            putExtra(Intent.EXTRA_TEXT, json)
+    val exportScope = rememberCoroutineScope()
+    var pickerPending by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    val saveJson = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        pickerPending = false
+        val payload = uiState.exportedJson
+        if (uri == null || payload == null) {
+            exportError = if (uri == null) "أُلغي حفظ سجل الحيازة." else "بيانات التصدير غير متاحة؛ أعد المحاولة."
+            onClearExportedJson()
+        } else {
+            saving = true
+            exportScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val bytes = payload.toByteArray(Charsets.UTF_8)
+                        val resolver = context.contentResolver
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val expected = digest.digest(bytes)
+                        (resolver.openOutputStream(uri, "wt") ?: throw IOException("تعذر فتح ملف الوجهة")).use {
+                            it.write(bytes)
+                            it.flush()
+                        }
+                        var count = 0L
+                        (resolver.openInputStream(uri) ?: throw IOException("تعذر إعادة قراءة الملف")).use { input ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                if (n == 0) throw IOException("قراءة غير صالحة")
+                                count += n
+                                if (count > bytes.size) throw IOException("حجم الملف غير مطابق")
+                                digest.update(buffer, 0, n)
+                            }
+                        }
+                        if (count != bytes.size.toLong() || !MessageDigest.isEqual(expected, digest.digest())) {
+                            throw IOException("بصمة الملف المحفوظ غير مطابقة")
+                        }
+                    }
+                    exportMessage = "تم حفظ سجل JSON والتحقق من سلامة الملف."
+                    exportError = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    exportError = "تعذر حفظ سجل الحيازة أو التحقق منه: ${e.message ?: e.javaClass.simpleName}. قد يبقى ملف جزئي."
+                } finally {
+                    saving = false
+                    onClearExportedJson()
+                }
+            }
         }
-        runCatching {
-            context.startActivity(Intent.createChooser(sendIntent, "مشاركة سجل سلسلة الحيازة (JSON)"))
+    }
+    LaunchedEffect(uiState.exportedJson, pickerPending, saving) {
+        if (uiState.exportedJson != null && !pickerPending && !saving) {
+            exportMessage = null
+            exportError = null
+            pickerPending = true
+            try {
+                saveJson.launch("NetShield-custody.json")
+            } catch (e: Exception) {
+                pickerPending = false
+                exportError = "تعذر فتح واجهة حفظ الملف: ${e.message ?: e.javaClass.simpleName}"
+                onClearExportedJson()
+            }
         }
-        onClearExportedJson()
     }
 
     val filteredEvents = remember(events, uiState.selectedCaseFilterId, uiState.selectedEvidenceFilterId) {
@@ -143,9 +209,9 @@ fun CustodyScreen(
 
             item {
                 FeedbackBanner(
-                    message = uiState.message,
-                    error = uiState.error,
-                    onDismiss = onClearFeedback
+                    message = exportMessage ?: uiState.message,
+                    error = exportError ?: uiState.error,
+                    onDismiss = { exportMessage = null; exportError = null; onClearFeedback() }
                 )
             }
 
@@ -252,7 +318,7 @@ fun CustodyScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { onExportJson(uiState.selectedCaseFilterId) },
-                                    enabled = events.isNotEmpty(),
+                                    enabled = events.isNotEmpty() && !pickerPending && !saving && uiState.exportedJson == null,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
