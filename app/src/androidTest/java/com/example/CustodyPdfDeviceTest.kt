@@ -38,7 +38,14 @@ class CustodyPdfDeviceTest {
                 zip.closeEntry()
             }
         }
-        assertEquals(setOf("custody.json", "custody.pdf", "custody.docx"), files.keys)
+        assertEquals(setOf("custody.json", "custody.pdf", "custody.docx", "Verification-Guide.txt", "SHA256SUMS.txt"), files.keys)
+        val manifest = files.getValue("SHA256SUMS.txt").toString(Charsets.UTF_8).trim().lines()
+        assertEquals(files.size - 1, manifest.size)
+        for (line in manifest) {
+            val name = line.substringAfter("  ")
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(files.getValue(name))
+            assertEquals(line.substringBefore("  "), digest.joinToString("") { "%02x".format(it.toInt() and 255) })
+        }
         assertArrayEquals(json.toByteArray(Charsets.UTF_8), files.getValue("custody.json"))
         assertTrue(files.getValue("custody.docx").size > 100)
         val context = InstrumentationRegistry.getInstrumentation().targetContext
