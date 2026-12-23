@@ -187,16 +187,36 @@ jobs:
           trap 'rm -rf "$keydir"' EXIT
           printf '%s' "$SIGN_KEY_B64" | base64 --decode > "$keydir/signing.keystore"
           unset SIGN_KEY_B64
+          keytool -exportcert -storetype PKCS12 -keystore "$keydir/signing.keystore" \
+            -alias "$SIGN_ALIAS" -storepass:env SIGN_STORE_PASS -file "$keydir/cert.der"
+          actual_key="$(sha256sum "$keydir/cert.der" | cut -d ' ' -f1)"
+          [[ "$actual_key" == "$expected" ]] || {
+            echo '::error::Imported keystore certificate differs from pinned identity'; exit 1;
+          }
+          echo 'Imported keystore certificate matches pinned identity'
           mkdir -p signed
-          "$signer" sign --ks "$keydir/signing.keystore" --ks-key-alias "$SIGN_ALIAS" \
+          "$signer" sign --ks "$keydir/signing.keystore" --ks-type PKCS12 --ks-key-alias "$SIGN_ALIAS" \
             --ks-pass env:SIGN_STORE_PASS --key-pass env:SIGN_KEY_PASS \
             --v4-signing-enabled false --out signed/app-debug.apk ci-input/app-debug.apk
           unset SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS
           "$signer" verify --verbose --print-certs signed/app-debug.apk > signed/APK-CERTIFICATE.txt
-          mapfile -t fingerprints < <(sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]+)$/\1/p' signed/APK-CERTIFICATE.txt)
-          [[ "${#fingerprints[@]}" == 1 && "${fingerprints[0],,}" == "$expected" ]] || {
-            echo '::error::Signing certificate does not match pinned identity'; exit 1;
+          # apksigner may include signer DN in the digest label on newer SDKs.
+          mapfile -t fingerprints < <(awk '
+            /^Signer #[0-9]+ (certificate SHA-256 digest|certificate SHA-256 digest \([^)]*\)): / {
+              sub(/^[^:]*: /, ""); gsub(/[[:space:]:]/, ""); print tolower($0)
+            }
+          ' signed/APK-CERTIFICATE.txt)
+          if [[ "${#fingerprints[@]}" != 1 ]]; then
+            echo "::error::Expected exactly one signer certificate digest; found ${#fingerprints[@]}"
+            cat signed/APK-CERTIFICATE.txt
+            exit 1
+          fi
+          [[ "${fingerprints[0]}" =~ ^[0-9a-f]{64}$ && "${fingerprints[0]}" == "$expected" ]] || {
+            echo '::error::APK signer certificate differs from pinned identity'
+            cat signed/APK-CERTIFICATE.txt
+            exit 1
           }
+          echo 'APK signer certificate matches pinned identity'
           package=com.aistudio.netshield.kqzrmx
           if [[ "$PACKAGE_MODE" == parallel ]]; then package="$package.beta"; fi
           "$aapt" dump badging signed/app-debug.apk > "$keydir/badging.txt"
