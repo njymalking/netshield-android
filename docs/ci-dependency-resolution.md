@@ -1,0 +1,5 @@
+# CI dependency-resolution resilience
+
+Observed failure: Maven Central returned HTTP 429 for unchanged JUnit, coroutines-test and Robolectric dependencies during KSP unit-test classpath resolution. The configuration-cache serialization error was reported around that failure. This does not establish a KSP defect or a Kotlin compilation failure.
+
+CI uses restored Gradle dependencies first (--offline). Only a recognized offline-cache miss allows an online attempt. A confirmed Maven Central HTTP 429 permits one delayed retry; persistent errors fail the job. Compiler errors, test failures and unrelated online errors are not retried. Configuration cache is disabled for these CI invocations only, the dependency and build caches remain enabled, and worker concurrency is reduced. Same-ref duplicate CI runs are cancelled. No dependency versions, repository URLs, unit tests, signing or app source are changed. Mock-shell tests verify the recovery paths; actual Android CI still must pass. A sustained external rate limit requires infrastructure/cache support, not repeated requests or unofficial mirrors.
