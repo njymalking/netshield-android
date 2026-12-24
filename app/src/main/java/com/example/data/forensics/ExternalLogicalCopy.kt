@@ -8,8 +8,10 @@ import java.security.MessageDigest
 object ExternalLogicalCopy {
     data class Result(val bytes: Long, val sha256: String)
     fun copy(context: ExternalAcquisitionPolicy.Context, source: InputStream, destination: File,
-             cancelled: () -> Boolean = { false }, progress: (Long) -> Unit = {}): Result {
-        val decision = ExternalAcquisitionPolicy.evaluate(ExternalAcquisitionPolicy.Operation.MTP_READ, context)
+             cancelled: () -> Boolean = { false }, progress: (Long) -> Unit = {},
+             operation: ExternalAcquisitionPolicy.Operation = ExternalAcquisitionPolicy.Operation.MTP_READ): Result {
+        require(operation in setOf(ExternalAcquisitionPolicy.Operation.MTP_READ, ExternalAcquisitionPolicy.Operation.ADB_READ, ExternalAcquisitionPolicy.Operation.FILESYSTEM_READ))
+        val decision = ExternalAcquisitionPolicy.evaluate(operation, context)
         require(decision.allowed) { decision.reason }
         val expected = requireNotNull(context.expectedBytes)
         require(destination.parentFile?.isDirectory == true)
@@ -24,7 +26,7 @@ object ExternalLogicalCopy {
                     check(!cancelled()) { "Cancelled" }
                     val count = source.read(buffer)
                     if (count < 0) break
-                    if (count == 0) continue
+                    check(count > 0) { "Source returned no data" }
                     check(count.toLong() <= expected - total) { "Source exceeded declared size" }
                     out.write(buffer, 0, count)
                     digest.update(buffer, 0, count)
@@ -44,6 +46,7 @@ object ExternalLogicalCopy {
                     verify.update(buffer, 0, n)
                 }
             }
+            check(!cancelled()) { "Cancelled" }
             val hash = digest.digest()
             check(destination.length() == total && MessageDigest.isEqual(hash, verify.digest())) { "Readback verification failed" }
             return Result(total, hash.joinToString("") { "%02x".format(it.toInt() and 255) })
