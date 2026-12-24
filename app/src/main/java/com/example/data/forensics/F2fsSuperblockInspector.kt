@@ -12,11 +12,11 @@ object F2fsSuperblockInspector {
     data class Result(val primary: Geometry?, val secondary: Geometry?) {
         val copiesAgree: Boolean? get() = if (primary != null && secondary != null) primary == secondary else null
     }
-    fun inspect(image: File, offset: Long = 0): Result {
-        require(image.isFile && offset >= 0)
+    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
+        require(image.isFile && offset >= 0 && partitionBytes >= 0)
         return RandomAccessFile(image, "r").use { input ->
             require(offset <= input.length())
-            val remaining = input.length() - offset
+            val remaining = minOf(input.length() - offset, partitionBytes)
             fun read(relative: Long): Geometry? {
                 if (relative > remaining || remaining - relative < 64) return null
                 input.seek(offset + relative)
