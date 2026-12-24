@@ -51,7 +51,8 @@ enum class ToolsSubTab(val labelAr: String) {
     SCOPE("النطاق المصرح"),
     CRYPTO("مختبر التشفير"),
     HISTORY("سجل الفحوصات"),
-    EXTERNAL("الاستحواذ الخارجي")
+    EXTERNAL("الاستحواذ الخارجي"),
+    ANDROID_IMAGE("تحليل أندرويد")
 }
 
 @Composable
@@ -137,6 +138,7 @@ fun ToolsHubScreen(
                     ToolsSubTab.CRYPTO -> Icons.Rounded.Science
                     ToolsSubTab.HISTORY -> Icons.Rounded.History
                     ToolsSubTab.EXTERNAL -> Icons.Rounded.Storage
+                    ToolsSubTab.ANDROID_IMAGE -> Icons.Rounded.Storage
                 }
                 val label = when (tab) {
                     ToolsSubTab.CASES -> "${tab.labelAr} (${casesWithCounts.size})"
@@ -158,6 +160,7 @@ fun ToolsHubScreen(
         }
 
         when (activeTab) {
+            ToolsSubTab.ANDROID_IMAGE -> AndroidImageAnalysisScreen(Modifier.fillMaxSize())
             ToolsSubTab.EXTERNAL -> ExternalAcquisitionScreen(Modifier.fillMaxSize(), onRegisterArchiveAsEvidence)
             ToolsSubTab.CASES -> {
                 CaseManagementScreen(
