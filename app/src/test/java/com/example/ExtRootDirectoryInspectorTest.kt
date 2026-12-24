@@ -59,6 +59,23 @@ class ExtRootDirectoryInspectorTest {
         withImageFile(file) { assertEquals(listOf(".", "test"),ExtRootDirectoryInspector.inspect(it,0,8192).entries.map { e -> e.name }) }
         assertArrayEquals(raw,file.readBytes())
     }
+    @Test fun fingerprintsSupportedFileWithoutExtraction() {
+        val raw=fixture()
+        val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val i=3072+256
+        b.putShort(i,0x8000.toShort()); b.putInt(i+4,3); b.putInt(i+32,0x80000)
+        b.putShort(i+40,0xf30a.toShort()); b.putShort(i+42,1); b.putShort(i+44,4)
+        b.putShort(i+56,1); b.putInt(i+60,6)
+        "abc".toByteArray().copyInto(raw,6144)
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) {
+            val entry=ExtRootDirectoryInspector.inspect(it,0,8192,true).entries.single()
+            assertEquals("/test",entry.path)
+            assertEquals(3L,entry.size)
+            assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",entry.sha256)
+        }
+        assertArrayEquals(raw,file.readBytes())
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }

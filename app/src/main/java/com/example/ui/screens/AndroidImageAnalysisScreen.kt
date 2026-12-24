@@ -77,11 +77,11 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                             val roots = findings.filter { it.ext != null }.associate { f ->
                                 f.partition.index to runCatching {
                                     ExtRootDirectoryInspector.inspect(source, f.byteOffset,
-                                        (f.partition.lastLba - f.partition.firstLba + 1) * selectedSector)
+                                        (f.partition.lastLba - f.partition.firstLba + 1) * selectedSector, recursive = true)
                                 }
                             }
                             val standalone = if (findings.isEmpty() && AndroidImageProbe.inspect(source).any { it.filesystem == "ext-family" })
-                                runCatching { ExtRootDirectoryInspector.inspect(source, 0, count) } else null
+                                runCatching { ExtRootDirectoryInspector.inspect(source, 0, count, recursive = true) } else null
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
@@ -104,8 +104,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     f.ext?.let { appendLine("ext: $it") }
                                     roots[f.partition.index]?.let { result ->
                                         result.onSuccess { root ->
-                                            appendLine("سجلات المجلد الجذري الأولية: " + root.entries.size)
-                                            root.entries.forEach { appendLine("inode " + it.inode + " | " + it.name + " | type " + it.type) }
+                                            appendLine("سجلات الملفات والمجلدات الأولية: " + root.entries.size)
+                                            root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "")) }
                                             appendLine(root.limitation)
                                         }.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                     }
@@ -114,7 +114,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 }
                                 if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(source).joinToString())
                                 standalone?.onSuccess { root ->
-                                    root.entries.forEach { appendLine("inode " + it.inode + " | " + it.name + " | type " + it.type) }
+                                    root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "")) }
                                     appendLine(root.limitation)
                                 }?.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                 appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
@@ -133,10 +133,10 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("warnings", JSONArray(f.warnings)) }))
                                 .put("extRootDirectories", JSONArray(roots.map { (index, result) ->
                                     JSONObject().put("partitionIndex", index)
-                                        .put("entries", JSONArray(result.getOrNull()?.entries?.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type) } ?: emptyList<JSONObject>()))
+                                        .put("entries", JSONArray(result.getOrNull()?.entries?.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL) } ?: emptyList<JSONObject>()))
                                         .put("limitation", result.getOrNull()?.limitation ?: result.exceptionOrNull()?.message ?: "Unavailable")
                                 }))
-                                .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
+                                .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
                             rendered to structured.toString(2)
