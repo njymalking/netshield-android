@@ -188,7 +188,7 @@ object CustodyDocumentExporter {
                 } else if (inTable && line.contains(": ")) {
                     val label = line.substringBefore(": ")
                     val value = line.substringAfter(": ")
-                    val technical = label.contains("بصمة") || label.contains("البصمة") || label.contains("UTC")
+                    val technical = value.isNotBlank() && value.all { it.code in 32..126 } && (label.contains("بصمة") || label.contains("البصمة") || label.contains("UTC") || label == "القضية" || label == "الدليل")
                     append("""<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
                 } else {
                     if (timeline) { append("</w:tbl>"); timeline = false }
