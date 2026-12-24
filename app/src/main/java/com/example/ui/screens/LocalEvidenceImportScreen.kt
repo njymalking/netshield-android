@@ -28,6 +28,11 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
     var status by remember { mutableStateOf("") }
     var record by remember { mutableStateOf<ExternalAcquisitionArchive.Record?>(null) }
     var verified by remember { mutableStateOf<Uri?>(null) }
+    var catalog by remember { mutableStateOf<List<ExternalAcquisitionArchive.Record>>(emptyList()) }
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(refresh) {
+        catalog = withContext(Dispatchers.IO) { ExternalAcquisitionArchive.list(root) }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null && !busy && acknowledged && auth.isNotBlank() && state.isNotBlank()) {
             val authorization = auth
@@ -48,6 +53,7 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
                                 context.filesDir.usableSpace, metadata.second, true, true),
                             { requireNotNull(context.contentResolver.openInputStream(uri)) }, { job?.isActive == false })
                     }
+                    refresh++
                     status = "تم الاستيراد والتحقق"
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { status = "تعذر الاستيراد: " + e.message }
@@ -65,7 +71,9 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
                     withContext(Dispatchers.IO) {
                         val temp = File.createTempFile("local-evidence-", ".zip", context.cacheDir)
                         try {
-                            temp.outputStream().use { ExternalAcquisitionArchive.export(root, selected.id, it) }
+                            val job = coroutineContext[Job]
+                            check(context.cacheDir.usableSpace > selected.bytes) { "Insufficient temporary storage" }
+                            temp.outputStream().use { ExternalAcquisitionArchive.export(root, selected.id, it) { job?.isActive == false } }
                             val digest = java.security.MessageDigest.getInstance("SHA-256")
                             temp.inputStream().use { input ->
                                 requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { out ->
@@ -113,6 +121,27 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
         Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy && acknowledged && auth.isNotBlank() && state.isNotBlank()) { Text("اختيار ملف واستيراده") }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status)
+        Text("الأدلة المحفوظة", style = MaterialTheme.typography.titleMedium)
+        Button(onClick = { refresh++ }, enabled = !busy) { Text("تحديث القائمة") }
+        Text("عدد السجلات: " + catalog.size)
+        catalog.forEach { item ->
+            OutlinedButton(enabled = !busy, onClick = {
+                busy = true
+                record = null
+                verified = null
+                scope.launch {
+                    try {
+                        record = withContext(Dispatchers.IO) {
+                            val job = coroutineContext[Job]
+                            ExternalAcquisitionArchive.verify(root, item.id) { job?.isActive == false }
+                        }
+                        status = "تم التحقق من الدليل المحفوظ"
+                    } catch (e: CancellationException) { throw e }
+                    catch (e: Exception) { status = "تعذر التحقق: " + e.message }
+                    finally { busy = false }
+                }
+            }) { Text(item.name + " — " + item.bytes + " B — " + item.id.take(8)) }
+        }
         record?.let {
             Text(it.name)
             Text("SHA-256: " + it.sha256)
