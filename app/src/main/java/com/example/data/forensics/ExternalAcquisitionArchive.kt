@@ -51,6 +51,8 @@ object ExternalAcquisitionArchive {
         val r = verify(root, id)
         val dir = directory(root, id)
         val metadata = File(dir, "acquisition.json").readBytes()
+        val snapshot = JSONObject(metadata.toString(Charsets.UTF_8))
+        require(snapshot.getString("sha256") == r.sha256 && snapshot.getLong("bytes") == r.bytes && snapshot.getString("originalName") == r.name) { "Metadata changed during export" }
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("evidence.bin"))
             require(digest(File(dir, "evidence.bin"), zip) == (r.bytes to r.sha256)) { "Evidence changed during export" }
