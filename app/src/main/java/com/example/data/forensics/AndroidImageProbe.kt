@@ -6,10 +6,10 @@ import java.io.RandomAccessFile
 /** Non-mutating inspection of an already acquired image. Magic values are candidates, not validation. */
 object AndroidImageProbe {
     data class Finding(val filesystem: String, val offset: Long, val confidence: String)
-    fun inspect(image: File, partitionOffset: Long = 0): List<Finding> {
-        require(image.isFile && partitionOffset >= 0 && partitionOffset <= image.length())
+    fun inspect(image: File, partitionOffset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): List<Finding> {
+        require(partitionBytes >= 0 && image.isFile && partitionOffset >= 0 && partitionOffset <= image.length())
         return RandomAccessFile(image, "r").use { input ->
-            val remaining = input.length() - partitionOffset
+            val remaining = minOf(input.length() - partitionOffset, partitionBytes)
             fun matches(relative: Long, magic: ByteArray): Boolean {
                 if (relative > remaining || magic.size.toLong() > remaining - relative) return false
                 input.seek(partitionOffset + relative)
