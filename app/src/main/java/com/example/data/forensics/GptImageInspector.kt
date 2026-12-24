@@ -10,9 +10,9 @@ import java.util.zip.CRC32
 object GptImageInspector {
     data class Header(val lba: Long, val alternateLba: Long, val firstUsable: Long,
         val lastUsable: Long, val entryLba: Long, val entryCount: Long, val entrySize: Long,
-        val headerCrcValid: Boolean, val entriesCrcValid: Boolean?)
+        val headerCrcValid: Boolean, val entriesCrcValid: Boolean?, val entriesCrc: Long)
     data class Partition(val index: Int, val firstLba: Long, val lastLba: Long, val name: String, val withinImage: Boolean)
-    data class Result(val primary: Header?, val backup: Header?, val partitions: List<Partition> = emptyList())
+    data class Result(val primary: Header?, val backup: Header?, val partitions: List<Partition> = emptyList(), val warnings: List<String> = emptyList())
     fun inspect(image: File, sectorSize: Int = 512): Result {
         require(sectorSize == 512 || sectorSize == 4096)
         require(image.isFile)
@@ -48,16 +48,23 @@ object GptImageInspector {
                     f.readFully(data)
                     crc(data) == u32(88)
                 } else null
-                return Header(lba, alt, first, last, entries, count, stride, valid, arrayValid)
+                return Header(lba, alt, first, last, entries, count, stride, valid, arrayValid, u32(88))
             }
             val primary = read(1)
             val backup = if (primary?.headerCrcValid == true) read(primary.alternateLba)
                 else if (f.length() % sectorSize == 0L && sectors > 2) read(sectors - 1) else null
+            val warnings = mutableListOf<String>()
+            if (primary != null && backup != null && primary.headerCrcValid && backup.headerCrcValid &&
+                (primary.alternateLba != backup.lba || backup.alternateLba != primary.lba ||
+                 primary.firstUsable != backup.firstUsable || primary.lastUsable != backup.lastUsable ||
+                 primary.entryCount != backup.entryCount || primary.entrySize != backup.entrySize ||
+                 primary.entriesCrc != backup.entriesCrc)) warnings.add("GPT headers disagree")
             val chosen = listOfNotNull(primary, backup).firstOrNull { it.headerCrcValid && it.entriesCrcValid == true }
-            val partitions = if (chosen == null) emptyList() else {
+            val partitions = if (chosen == null || warnings.isNotEmpty()) emptyList() else {
                 val data = ByteArray((chosen.entryCount * chosen.entrySize).toInt())
                 f.seek(chosen.entryLba * sectorSize)
                 f.readFully(data)
+                check(crc(data) == chosen.entriesCrc) { "GPT array changed during inspection" }
                 val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
                 buildList {
                     for (i in 0 until chosen.entryCount.toInt()) {
@@ -71,7 +78,9 @@ object GptImageInspector {
                     }
                 }
             }
-            Result(primary, backup, partitions)
+            val ordered = partitions.sortedBy { it.firstLba }
+            if (ordered.zipWithNext().any { (a, b) -> a.lastLba >= b.firstLba }) warnings.add("Overlapping GPT partitions")
+            Result(primary, backup, if (warnings.isEmpty()) partitions else emptyList(), warnings)
         }
     }
 }
