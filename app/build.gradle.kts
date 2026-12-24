@@ -74,9 +74,16 @@ android {
     unitTests {
       isIncludeAndroidResources = true
       all { test ->
-        if (providers.gradleProperty("netshieldCentralMirror").orNull == "true") {
-          test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
-          test.systemProperty("robolectric.dependency.repo.id", "GoogleHostedMavenCentral")
+        val useMirror = providers.gradleProperty("netshieldCentralMirror").orNull == "true"
+        test.systemProperty("robolectric.dependency.repo.url",
+          if (useMirror) "https://maven-central.storage-download.googleapis.com/maven2/"
+          else "https://repo.maven.apache.org/maven2/")
+        test.systemProperty("robolectric.dependency.repo.id",
+          if (useMirror) "GoogleHostedMavenCentral" else "MavenCentral")
+        test.testLogging {
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          showCauses = true
+          showStackTraces = true
         }
       }
     }
