@@ -5,6 +5,8 @@ import org.junit.Test
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 
+@org.junit.runner.RunWith(org.robolectric.RobolectricTestRunner::class)
+@org.robolectric.annotation.Config(sdk = [33])
 class LocalEvidenceImportTest {
     @get:Rule val folder = TemporaryFolder()
     private val policy = ExternalAcquisitionPolicy.Context("LAB", "local", true, true, 1000, 3, true, true)
