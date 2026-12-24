@@ -5,12 +5,13 @@ import java.nio.ByteOrder
 
 /** Bounded inspection of a bounded ext root directory. No mounting or recovery. */
 object ExtRootDirectoryInspector {
-    data class Entry(val inode: Long, val name: String, val type: Int, val path: String = name, val size: Long? = null, val sha256: String? = null, val warning: String? = null)
+    data class Entry(val inode: Long, val name: String, val type: Int, val path: String = name, val size: Long? = null, val sha256: String? = null, val warning: String? = null, val inodeAllocation: String = "UNKNOWN", val dataAllocation: String = "UNKNOWN", val mode: Int? = null, val links: Int? = null, val modifiedEpoch: Long? = null, val deletionEpoch: Long? = null)
     data class Result(val entries: List<Entry>, val limitation: String)
-    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false): Result {
+    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }): Result {
         val geometry = ExtSuperblockInspector.inspect(source, offset, bytes)
-        val limit = minOf(bytes, source.length() - offset)
+        val limit = minOf(bytes, source.length() - offset, if (geometry.blocks <= Long.MAX_VALUE / geometry.blockSize) geometry.blocks * geometry.blockSize else Long.MAX_VALUE)
         fun read(at: Long, size: Int): ByteBuffer {
+            if (cancelled()) throw java.util.concurrent.CancellationException()
             require(at >= 0 && at <= limit && size.toLong() <= limit - at) { "Directory metadata outside capture" }
             source.seek(offset + at)
             return ByteBuffer.wrap(ByteArray(size).also { source.readFully(it) }).order(ByteOrder.LITTLE_ENDIAN)
@@ -33,11 +34,34 @@ object ExtRootDirectoryInspector {
         val descriptorStart = if (block == 1024L) 2048L else block
         val perGroup = sb.u32(40)
         val maxInode = sb.u32(0)
+        val firstData = sb.u32(20)
+        val perBlockGroup = sb.u32(32)
+        require(perGroup <= block*8 && perBlockGroup <= block*8)
+        val bigalloc = sb.u32(100) and 0x200L != 0L
+        val dirty = incompat and 4L != 0L
+        fun descriptor(group: Long): ByteBuffer {
+            require(group >= 0 && firstData < geometry.blocks && group <= (geometry.blocks-1-firstData)/perBlockGroup)
+            return read(descriptorStart + group*descriptorSize, descriptorSize)
+        }
+        fun allocation(group: Long, index: Long, inodeBit: Boolean): ExtAllocationBitmap.State {
+            if (dirty || (!inodeBit && bigalloc)) return ExtAllocationBitmap.State.UNKNOWN
+            return try {
+                val d = descriptor(group)
+                val flag = if (inodeBit) 1 else 2
+                if (d.u16(18) and flag != 0) return ExtAllocationBitmap.State.UNKNOWN
+                val field = if (inodeBit) 4 else 0
+                val high = if (geometry.has64Bit) d.u32(field+32) else 0L
+                val bitmap = (high shl 32) or d.u32(field)
+                ExtAllocationBitmap.bit(read(blockOffset(bitmap),block.toInt()).array(),index)
+            } catch (e: java.util.concurrent.CancellationException) { throw e } catch (e: Exception) { ExtAllocationBitmap.State.UNKNOWN }
+        }
+        fun inodeAllocation(n: Long) = allocation((n-1)/perGroup,(n-1)%perGroup,true)
+        fun dataAllocation(n: Long) = if (n < firstData) ExtAllocationBitmap.State.UNKNOWN else allocation((n-firstData)/perBlockGroup,(n-firstData)%perBlockGroup,false)
         fun inode(number: Long): ByteBuffer {
             require(number in 1..maxInode)
             val group = (number-1)/perGroup
             val index = (number-1)%perGroup
-            val descriptor = read(descriptorStart + group*descriptorSize, descriptorSize)
+            val descriptor = descriptor(group)
             val high = if (geometry.has64Bit) descriptor.u32(40) else 0L
             val table = blockOffset((high shl 32) or descriptor.u32(8))
             val relative = index*geometry.inodeSize
@@ -72,11 +96,15 @@ object ExtRootDirectoryInspector {
                 val slot = result.size
                 result.add(entry.copy(path=path))
                 try {
+                    val allocation = inodeAllocation(entry.inode)
+                    result[slot] = result[slot].copy(inodeAllocation=allocation.name)
                     val i = inode(entry.inode)
                     val mode = i.u16(0) and 0xf000
                     val size = i.u32(4)
                     require(i.u32(108) == 0L)
-                    result[slot] = result[slot].copy(size=size)
+                    result[slot] = result[slot].copy(size=size, mode=i.u16(0), links=i.u16(26), modifiedEpoch=i.u32(16), deletionEpoch=i.u32(20))
+                    require(allocation != ExtAllocationBitmap.State.FREE) { "Unallocated inode reference; possible stale record, not confirmed deletion" }
+                    require(i.u32(32) and 0x10000804L == 0L) { "Unsupported encrypted, compressed or inline inode" }
                     if (mode == 0x4000 && entry.type == 2) {
                         require(depth < 4 && visited.add(entry.inode)) { "Directory depth or repeated inode limit" }
                         visit(directory(i),path,depth+1)
@@ -85,7 +113,11 @@ object ExtRootDirectoryInspector {
                         budget -= size
                         val digest = java.security.MessageDigest.getInstance("SHA-256")
                         var remaining = size
-                        if (size > 0) for (n in mapped(i,size)) {
+                        val blocks = if (size > 0) mapped(i,size) else emptyList()
+                        val state = ExtAllocationBitmap.summarize(blocks.map { dataAllocation(it) })
+                        result[slot] = result[slot].copy(dataAllocation=state.name)
+                        require(state != ExtAllocationBitmap.State.FREE) { "Mapped data includes free blocks; fingerprint withheld" }
+                        for (n in blocks) {
                             val raw = read(blockOffset(n),block.toInt()).array()
                             val count = minOf(remaining,block).toInt()
                             digest.update(raw,0,count)
@@ -94,12 +126,12 @@ object ExtRootDirectoryInspector {
                         check(remaining == 0L)
                         result[slot] = result[slot].copy(sha256=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
                     } else result[slot] = result[slot].copy(warning="Unsupported or inconsistent inode type")
-                } catch (e: Exception) {
+                } catch (e: java.util.concurrent.CancellationException) { throw e } catch (e: Exception) {
                     result[slot] = result[slot].copy(warning=e.message ?: "Unsupported inode")
                 }
             }
         }
         visit(root,"",0)
-        return Result(result,"Preliminary records; no allocation bitmap or metadata checksum validation, no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per file, 16 MiB hash budget; truncated=$truncated")
+        return Result(result,"Preliminary records; allocation bitmap hints only (checksums unverified), no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per file, 16 MiB hash budget; journalRecoveryRequired=$dirty; truncated=$truncated")
     }
 }

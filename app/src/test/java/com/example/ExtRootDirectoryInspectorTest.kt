@@ -76,6 +76,25 @@ class ExtRootDirectoryInspectorTest {
         }
         assertArrayEquals(raw,file.readBytes())
     }
+    @Test fun freeInodeIsNotFingerprinted() {
+        val raw=fixture()
+        val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(2052,7)
+        raw[7168]=2
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) {
+            val entry=ExtRootDirectoryInspector.inspect(it,0,8192,true).entries.single()
+            assertEquals("FREE",entry.inodeAllocation)
+            assertNull(entry.sha256)
+            assertTrue(entry.warning!!.contains("Unallocated"))
+        }
+    }
+    @Test fun cancellationStopsRead() {
+        val file=folder.newFile().apply { writeBytes(fixture()) }
+        withImageFile(file) {
+            assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192,true) { true } }.exceptionOrNull() is java.util.concurrent.CancellationException)
+        }
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }
