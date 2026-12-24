@@ -40,7 +40,7 @@ object ExtRootDirectoryInspector {
         require(flags and 0x80000L != 0L && flags and 0x1000L == 0L) { "Only non-indexed extent directories supported" }
         val size = inode.u32(4)
         require(inode.u32(108) == 0L && size > 0 && size % block == 0L && size / block <= 128)
-        val blocks = ExtExtentMap.directoryBlocks(inode, (size / block).toInt(), geometry.blocks)
+        val blocks = ExtExtentMap.directoryBlocks(inode, (size / block).toInt(), geometry.blocks) { n -> read(blockOffset(n), block.toInt()).array() }
         val entries = blocks.flatMap { n ->
             ExtDirectoryRecords.parse(read(blockOffset(n), block.toInt()).array(), sb.u32(0))
         }

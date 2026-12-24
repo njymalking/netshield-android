@@ -48,6 +48,17 @@ class ExtRootDirectoryInspectorTest {
         b.putInt(i+72,5); file.writeBytes(raw)
         withImageFile(file) { assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192) }.isFailure) }
     }
+    @Test fun readsExternalExtentLeaf() {
+        val raw=fixture()
+        val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val i=3072+128
+        b.putShort(i+46,1); b.putInt(i+56,4); b.putInt(i+60,0)
+        b.putShort(4096,0xf30a.toShort()); b.putShort(4098,1); b.putShort(4100,84)
+        b.putShort(4112,1); b.putInt(4116,5)
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) { assertEquals(listOf(".", "test"),ExtRootDirectoryInspector.inspect(it,0,8192).entries.map { e -> e.name }) }
+        assertArrayEquals(raw,file.readBytes())
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }
