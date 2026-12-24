@@ -153,10 +153,10 @@ object CustodyDocumentExporter {
     private fun docx(lines: List<String>): ByteArray {
         fun paragraph(line: String, heading: Boolean = false, ltr: Boolean = false): String {
             val size = if (heading) 30 else 22
-            val direction = if (ltr) "<w:jc w:val=\"left\"/>" else "<w:bidi/><w:jc w:val=\"right\"/>"
+            val direction = if (ltr) "<w:bidi w:val=\"0\"/><w:jc w:val=\"right\"/>" else "<w:bidi w:val=\"1\"/><w:jc w:val=\"start\"/>"
             val emphasis = if (heading) "<w:b/><w:bCs/>" else ""
             val keep = if (heading) "<w:keepNext/>" else ""
-            return """<w:p><w:pPr>$keep<w:spacing w:after="80"/>$direction</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "" else "<w:rtl/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
+            return """<w:p><w:pPr>$keep<w:spacing w:after="80"/>$direction</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "<w:rtl w:val=\"0\"/>" else "<w:rtl w:val=\"1\"/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
         }
         val body = buildString {
             var timeline = false
@@ -166,7 +166,7 @@ object CustodyDocumentExporter {
                 if (line == "التسلسل الزمني") {
                     closeTable()
                     append(paragraph(line, heading = true))
-                    append("""<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="4000"/><w:gridCol w:w="4300"/></w:tblGrid>""")
+                    append("""<w:tbl><w:tblPr><w:bidiVisual w:val="1"/><w:tblW w:w="5000" w:type="pct"/><w:jc w:val="right"/></w:tblPr><w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="4000"/><w:gridCol w:w="4300"/></w:tblGrid>""")
                     fun row(values: List<String>, header: Boolean) {
                         append("<w:tr>")
                         if (header) append("<w:trPr><w:tblHeader/></w:trPr>")
@@ -183,7 +183,7 @@ object CustodyDocumentExporter {
                 } else if (line.startsWith("الحدث رقم ")) {
                     closeTable()
                     append(paragraph(line, heading = true))
-                    append("""<w:tbl><w:tblPr><w:bidiVisual/><w:tblW w:w="5000" w:type="pct"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
+                    append("""<w:tbl><w:tblPr><w:bidiVisual w:val="1"/><w:tblW w:w="5000" w:type="pct"/><w:jc w:val="right"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
                     inTable = true
                 } else if (inTable && line.contains(": ")) {
                     val label = line.substringBefore(": ")
@@ -202,7 +202,7 @@ object CustodyDocumentExporter {
         return archive(mapOf(
             "[Content_Types].xml" to """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>""".toByteArray(),
             "_rels/.rels" to """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>""".toByteArray(),
-            "word/document.xml" to """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$body<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="900" w:bottom="900" w:left="900"/></w:sectPr></w:body></w:document>""".toByteArray(Charsets.UTF_8)
+            "word/document.xml" to """<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>$body<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="900" w:bottom="900" w:left="900" w:header="450" w:footer="450" w:gutter="0"/><w:bidi w:val="1"/></w:sectPr></w:body></w:document>""".toByteArray(Charsets.UTF_8)
         ))
     }
 
