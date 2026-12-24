@@ -61,47 +61,19 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
             report = ""
             json = ""
             verifiedUri = null
-            status = "جارٍ نسخ الصورة وفحصها"
+            status = "جارٍ قراءة الصورة والتحقق منها"
             val selectedSector = sector
             scope.launch {
                 try {
                     val output = withContext(Dispatchers.IO) {
-                        val temp = File.createTempFile("android-image-", ".img", context.cacheDir)
-                        try {
-                            val digest = MessageDigest.getInstance("SHA-256")
-                            var count = 0L
-                            context.contentResolver.openInputStream(uri)!!.use { input ->
-                                temp.outputStream().use { output ->
-                                    val buffer = ByteArray(65536)
-                                    while (true) {
-                                        ensureActive()
-                                        val n = input.read(buffer)
-                                        if (n < 0) break
-                                        check(n > 0)
-                                        check(temp.parentFile!!.usableSpace > n + 32L * 1024 * 1024) { "مساحة التخزين غير كافية" }
-                                        output.write(buffer, 0, n)
-                                        digest.update(buffer, 0, n)
-                                        count += n
-                                    }
-                                }
-                            }
-                            check(count > 0 && temp.length() == count)
-                            val hash = digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
-                            val verify = MessageDigest.getInstance("SHA-256")
-                            temp.inputStream().use { input ->
-                                val buffer = ByteArray(65536)
-                                while (true) {
-                                    ensureActive()
-                                    val n = input.read(buffer)
-                                    if (n < 0) break
-                                    check(n > 0)
-                                    verify.update(buffer, 0, n)
-                                }
-                            }
-                            check(hash == verify.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+                        val descriptor = requireNotNull(context.contentResolver.openFileDescriptor(uri, "r"))
+                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+                            val source = ChannelImageSource(stream.channel)
+                            val job = coroutineContext[kotlinx.coroutines.Job]
+                            val (count, hash) = ImageFingerprint.sha256(source) { job?.isActive == false }
                             val analyzedAt = Instant.now().toString()
-                            val gpt = GptImageInspector.inspect(temp, selectedSector)
-                            val findings = AndroidPartitionAnalyzer.inspect(temp, selectedSector)
+                            val gpt = GptImageInspector.inspect(source, selectedSector)
+                            val findings = AndroidPartitionAnalyzer.inspect(source, selectedSector)
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
@@ -125,8 +97,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     f.f2fs?.let { appendLine("F2FS: $it") }
                                     f.warnings.forEach { appendLine("تحذير: $it") }
                                 }
-                                if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(temp).joinToString())
-                                appendLine("فحص أولي لنسخة محلية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
+                                if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(source).joinToString())
+                                appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
                             val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
                                 .put("analyzedAtUtc", analyzedAt)
@@ -141,20 +113,21 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("f2fsGeometry", f.f2fs?.let { geometry -> JSONObject().put("copiesAgree", geometry.copiesAgree ?: JSONObject.NULL).put("primary", geometry.primary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL).put("secondary", geometry.secondary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL) } ?: JSONObject.NULL)
                                     .put("warnings", JSONArray(f.warnings)) }))
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
+                            check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
                             rendered to structured.toString(2)
-                        } finally { temp.delete() }
+                        }
                     }
                     report = output.first
                     json = output.second
                     status = "اكتمل الفحص الأولي"
-                } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
                 finally { busy = false }
             }
         }
     }
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("تحليل صور أندرويد", style = MaterialTheme.typography.headlineSmall)
-        Text("اختر صورة جنائية مصرحاً بفحصها. تُنشأ نسخة مؤقتة محلية ويُحذف الملف المؤقت بعد الفحص. يلزم توفر مساحة بحجم الصورة.")
+        Text("اختر صورة جنائية مصرحاً بفحصها من مزود يدعم القراءة العشوائية. لا تُنشأ نسخة مؤقتة؛ تُحسب البصمة قبل الفحص وبعده. المصادر غير القابلة للبحث غير مدعومة.")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(512, 4096).forEach { size ->
                 FilterChip(selected = sector == size, onClick = { sector = size }, enabled = !busy, label = { Text("$size بايت") })

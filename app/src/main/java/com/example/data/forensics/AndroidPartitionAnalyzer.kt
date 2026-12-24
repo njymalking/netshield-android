@@ -9,7 +9,8 @@ object AndroidPartitionAnalyzer {
         val ext: ExtSuperblockInspector.Result? = null,
         val f2fs: F2fsSuperblockInspector.Result? = null,
         val warnings: List<String> = emptyList())
-    fun inspect(image: File, sectorSize: Int = 512): List<Finding> {
+    fun inspect(image: File, sectorSize: Int = 512): List<Finding> = withImageFile(image) { inspect(it, sectorSize) }
+    fun inspect(image: ImageReadSource, sectorSize: Int = 512): List<Finding> {
         val gpt = GptImageInspector.inspect(image, sectorSize)
         return gpt.partitions.map { partition ->
             if (partition.firstLba > Long.MAX_VALUE / sectorSize || partition.lastLba - partition.firstLba + 1 > Long.MAX_VALUE / sectorSize) {

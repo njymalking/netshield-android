@@ -13,10 +13,10 @@ object GptImageInspector {
         val headerCrcValid: Boolean, val entriesCrcValid: Boolean?, val entriesCrc: Long)
     data class Partition(val index: Int, val firstLba: Long, val lastLba: Long, val name: String, val withinImage: Boolean)
     data class Result(val primary: Header?, val backup: Header?, val partitions: List<Partition> = emptyList(), val warnings: List<String> = emptyList())
-    fun inspect(image: File, sectorSize: Int = 512): Result {
+    fun inspect(image: File, sectorSize: Int = 512): Result = withImageFile(image) { inspect(it, sectorSize) }
+    fun inspect(image: ImageReadSource, sectorSize: Int = 512): Result {
         require(sectorSize == 512 || sectorSize == 4096)
-        require(image.isFile)
-        return RandomAccessFile(image, "r").use { f ->
+        return image.let { f ->
             val sectors = f.length() / sectorSize
             fun crc(bytes: ByteArray) = CRC32().apply { update(bytes) }.value
             fun read(lba: Long): Header? {

@@ -1,7 +1,6 @@
 package com.example.data.forensics
 
 import java.io.File
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -12,9 +11,10 @@ object F2fsSuperblockInspector {
     data class Result(val primary: Geometry?, val secondary: Geometry?) {
         val copiesAgree: Boolean? get() = if (primary != null && secondary != null) primary == secondary else null
     }
-    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
-        require(image.isFile && offset >= 0 && partitionBytes >= 0)
-        return RandomAccessFile(image, "r").use { input ->
+    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result = withImageFile(image) { inspect(it, offset, partitionBytes) }
+    fun inspect(image: ImageReadSource, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
+        require(offset >= 0 && partitionBytes >= 0)
+        return image.let { input ->
             require(offset <= input.length())
             val remaining = minOf(input.length() - offset, partitionBytes)
             fun read(relative: Long): Geometry? {

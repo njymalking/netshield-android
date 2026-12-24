@@ -1,7 +1,6 @@
 package com.example.data.forensics
 
 import java.io.File
-import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
@@ -9,9 +8,10 @@ import java.nio.ByteOrder
 object ExtSuperblockInspector {
     data class Result(val blockSize: Long, val inodeSize: Int, val blocks: Long,
         val extents: Boolean, val has64Bit: Boolean, val exceedsImage: Boolean)
-    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
-        require(image.isFile && offset >= 0 && partitionBytes >= 0)
-        return RandomAccessFile(image, "r").use { file ->
+    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result = withImageFile(image) { inspect(it, offset, partitionBytes) }
+    fun inspect(image: ImageReadSource, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
+        require(offset >= 0 && partitionBytes >= 0)
+        return image.let { file ->
             require(offset <= file.length() && minOf(file.length() - offset, partitionBytes) >= 2048) { "Truncated superblock" }
             file.seek(offset + 1024)
             val raw = ByteArray(1024)
