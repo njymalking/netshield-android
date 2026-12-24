@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONObject
 
 @Composable
-fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
+fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (android.net.Uri) -> Unit = {}) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(Context.USB_SERVICE) as UsbManager }
     val scope = rememberCoroutineScope()
@@ -59,11 +59,13 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
     }
     val archiveRoot = remember(context) { File(context.filesDir, "external-acquisitions") }
     var saved by remember { mutableStateOf(emptyList<ExternalAcquisitionArchive.Record>()) }
+    var verifiedExport by remember { mutableStateOf<android.net.Uri?>(null) }
     var exportId by remember { mutableStateOf<String?>(null) }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         val id = exportId
         exportId = null
         if (uri != null && id != null) runOperation {
+            verifiedExport = null
             val result = withContext(Dispatchers.IO) {
                 val temp = File.createTempFile("external-export-", ".zip", context.cacheDir)
                 try {
@@ -87,6 +89,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
                     "تم تصدير الحزمة والتحقق من بصمتها"
                 } finally { temp.delete() }
             }
+            verifiedExport = uri
             status = result
         }
     }
@@ -229,6 +232,9 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
                 }
             }
         }
-        Text("النسخ في مساحة التطبيق الخاصة. تسجيلها في القضايا لم يدمج بعد. لا يشمل الاستخراج الملفات المحذوفة. عند فشل التصدير لا تعتمد الملف الناتج.")
+        verifiedExport?.let { uri ->
+            Button(enabled = !busy, onClick = { onRegisterExport(uri) }) { Text("تسجيل الحزمة المتحقق منها كدليل") }
+        }
+        Text("تسجيل الحزمة المصدرة يتم عبر شاشة الأدلة واختيار القضية. لا يشمل الاستخراج الملفات المحذوفة. عند فشل التصدير لا تعتمد الملف الناتج.")
     }
 }
