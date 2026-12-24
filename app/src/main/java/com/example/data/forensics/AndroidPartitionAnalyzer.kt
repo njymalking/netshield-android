@@ -11,9 +11,10 @@ object AndroidPartitionAnalyzer {
         return gpt.partitions.map { partition ->
             require(partition.firstLba <= Long.MAX_VALUE / sectorSize)
             val offset = partition.firstLba * sectorSize
-            val signatures = if (offset <= image.length() &&
-                partition.lastLba - partition.firstLba >= 5120L / sectorSize)
-                AndroidImageProbe.inspect(image, offset) else emptyList()
+            val sectors = partition.lastLba - partition.firstLba + 1
+            require(sectors <= Long.MAX_VALUE / sectorSize)
+            val signatures = if (offset <= image.length())
+                AndroidImageProbe.inspect(image, offset, sectors * sectorSize) else emptyList()
             Finding(partition, offset, signatures)
         }
     }
