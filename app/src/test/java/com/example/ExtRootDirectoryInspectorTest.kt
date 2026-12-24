@@ -33,6 +33,21 @@ class ExtRootDirectoryInspectorTest {
         }
         assertArrayEquals(raw,file.readBytes())
     }
+    @Test fun readsMultipleBlocksAndRejectsOverlap() {
+        val raw = fixture()
+        val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        val i = 3072 + 128
+        b.putInt(i+4,2048)
+        b.putShort(i+42,2)
+        b.putInt(i+64,1)
+        b.putShort(i+68,1)
+        b.putInt(i+72,6)
+        b.putInt(6144,4); b.putShort(6148,1024); raw[6150]=1; raw[6151]=1; raw[6152]=120
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) { assertEquals(listOf(".", "test", "x"), ExtRootDirectoryInspector.inspect(it,0,8192).entries.map { e -> e.name }) }
+        b.putInt(i+72,5); file.writeBytes(raw)
+        withImageFile(file) { assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192) }.isFailure) }
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }

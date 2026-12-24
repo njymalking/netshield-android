@@ -3,7 +3,7 @@ package com.example.data.forensics
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Bounded inspection of a simple ext root directory. No mounting or recovery. */
+/** Bounded inspection of a bounded ext root directory. No mounting or recovery. */
 object ExtRootDirectoryInspector {
     data class Entry(val inode: Long, val name: String, val type: Int)
     data class Result(val entries: List<Entry>, val limitation: String)
@@ -38,32 +38,12 @@ object ExtRootDirectoryInspector {
         require(inode.u16(0) and 0xf000 == 0x4000) { "Root inode is not a directory" }
         val flags = inode.u32(32)
         require(flags and 0x80000L != 0L && flags and 0x1000L == 0L) { "Only non-indexed extent directories supported" }
-        require(inode.u32(4) == block && inode.u32(108) == 0L) { "Only single-block directories supported" }
-        require(inode.u16(40) == 0xf30a && inode.u16(42) == 1 && inode.u16(46) == 0)
-        require(inode.u32(52) == 0L && inode.u16(56) == 1)
-        val dataBlock = (inode.u16(58).toLong() shl 32) or inode.u32(60)
-        val data = read(blockOffset(dataBlock), block.toInt())
-        val entries = mutableListOf<Entry>()
-        var pos = 0
-        while (pos < data.capacity()) {
-            require(data.capacity() - pos >= 8)
-            val number = data.u32(pos)
-            val length = data.u16(pos + 4)
-            val nameLength = data.get(pos + 6).toInt() and 255
-            val type = data.get(pos + 7).toInt() and 255
-            require(length >= 8 && length % 4 == 0 && length <= data.capacity() - pos && nameLength <= length - 8)
-            if (number != 0L) {
-                require(number <= sb.u32(0) && nameLength > 0 && type <= 7)
-                val raw = ByteArray(nameLength)
-                data.position(pos + 8); data.get(raw)
-                val name = raw.joinToString("") { b ->
-                    val v = b.toInt() and 255
-                    if (v in 32..126 && v != 92) v.toChar().toString() else "%%%02X".format(v)
-                }
-                entries.add(Entry(number, name, type))
-            }
-            pos += length
+        val size = inode.u32(4)
+        require(inode.u32(108) == 0L && size > 0 && size % block == 0L && size / block <= 128)
+        val blocks = ExtExtentMap.directoryBlocks(inode, (size / block).toInt(), geometry.blocks)
+        val entries = blocks.flatMap { n ->
+            ExtDirectoryRecords.parse(read(blockOffset(n), block.toInt()).array(), sb.u32(0))
         }
-        return Result(entries, "Unverified directory records; no metadata checksum, journal replay, recursive listing or deleted-file recovery")
+        return Result(entries, "Unverified non-indexed directory records (up to 128 blocks); no metadata checksum, journal replay, recursive listing or deleted-file recovery")
     }
 }
