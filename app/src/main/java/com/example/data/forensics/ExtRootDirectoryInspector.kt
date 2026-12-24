@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 object ExtRootDirectoryInspector {
     data class Entry(val inode: Long, val name: String, val type: Int, val path: String = name, val size: Long? = null, val sha256: String? = null, val warning: String? = null, val inodeAllocation: String = "UNKNOWN", val dataAllocation: String = "UNKNOWN", val mode: Int? = null, val links: Int? = null, val modifiedEpoch: Long? = null, val deletionEpoch: Long? = null)
     data class Result(val entries: List<Entry>, val limitation: String)
-    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }): Result {
+    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }, capture: ((Entry, ByteArray) -> Unit)? = null): Result {
         val geometry = ExtSuperblockInspector.inspect(source, offset, bytes)
         val limit = minOf(bytes, source.length() - offset, if (geometry.blocks <= Long.MAX_VALUE / geometry.blockSize) geometry.blocks * geometry.blockSize else Long.MAX_VALUE)
         fun read(at: Long, size: Int): ByteBuffer {
@@ -112,6 +112,7 @@ object ExtRootDirectoryInspector {
                         require(size <= budget) { "Fingerprint budget exceeded" }
                         budget -= size
                         val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        val content = if (capture != null) java.io.ByteArrayOutputStream(size.toInt()) else null
                         var remaining = size
                         val blocks = if (size > 0) mapped(i,size) else emptyList()
                         val state = ExtAllocationBitmap.summarize(blocks.map { dataAllocation(it) })
@@ -121,10 +122,12 @@ object ExtRootDirectoryInspector {
                             val raw = read(blockOffset(n),block.toInt()).array()
                             val count = minOf(remaining,block).toInt()
                             digest.update(raw,0,count)
+                            content?.write(raw,0,count)
                             remaining -= count
                         }
                         check(remaining == 0L)
                         result[slot] = result[slot].copy(sha256=digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+                        if (content != null) capture?.invoke(result[slot],content.toByteArray())
                     } else result[slot] = result[slot].copy(warning="Unsupported or inconsistent inode type")
                 } catch (e: java.util.concurrent.CancellationException) { throw e } catch (e: Exception) {
                     result[slot] = result[slot].copy(warning=e.message ?: "Unsupported inode")

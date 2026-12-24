@@ -95,6 +95,29 @@ class ExtRootDirectoryInspectorTest {
             assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192,true) { true } }.exceptionOrNull() is java.util.concurrent.CancellationException)
         }
     }
+    @Test fun verifiedExtractionRequiresAllocationAndMatchingImage() {
+        val raw=fixture()
+        val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(2048,7); b.putInt(2052,7); raw[7168]=0x44
+        val i=3072+256
+        b.putShort(i,0x8000.toShort()); b.putInt(i+4,3); b.putInt(i+32,0x80000)
+        b.putShort(i+40,0xf30a.toShort()); b.putShort(i+42,1); b.putShort(i+44,4)
+        b.putShort(i+56,1); b.putInt(i+60,6)
+        "abc".toByteArray().copyInto(raw,6144)
+        val file=folder.newFile().apply { writeBytes(raw) }
+        val output=java.io.File(folder.root,"extracted.bin")
+        withImageFile(file) {
+            val entry=ExtRootDirectoryInspector.inspect(it,0,8192,true).entries.single()
+            val imageHash=ImageFingerprint.sha256(it).second
+            assertTrue(runCatching { ExtVerifiedExtraction.extract(it,0,8192,"0".repeat(64),entry,output) }.isFailure)
+            assertFalse(output.exists())
+            val receipt=ExtVerifiedExtraction.extract(it,0,8192,imageHash,entry,output)
+            assertEquals(entry.sha256,receipt.sha256)
+            assertArrayEquals("abc".toByteArray(),output.readBytes())
+            assertTrue(runCatching { ExtVerifiedExtraction.extract(it,0,8192,imageHash,entry,output) }.isFailure)
+        }
+        assertArrayEquals(raw,file.readBytes())
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }
