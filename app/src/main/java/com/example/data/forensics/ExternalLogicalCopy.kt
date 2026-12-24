@@ -43,6 +43,7 @@ object ExternalLogicalCopy {
                     check(!cancelled()) { "Cancelled" }
                     val n = input.read(buffer)
                     if (n < 0) break
+                    check(n > 0) { "Destination returned no data" }
                     verify.update(buffer, 0, n)
                 }
             }

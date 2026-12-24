@@ -35,6 +35,7 @@ object ExternalAcquisitionArchive {
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
+                check(n > 0) { "Evidence returned no data" }
                 md.update(buffer, 0, n)
                 output?.write(buffer, 0, n)
                 count += n
