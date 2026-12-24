@@ -158,7 +158,7 @@ fun ToolsHubScreen(
         }
 
         when (activeTab) {
-            ToolsSubTab.EXTERNAL -> ExternalAcquisitionScreen(Modifier.fillMaxSize())
+            ToolsSubTab.EXTERNAL -> ExternalAcquisitionScreen(Modifier.fillMaxSize(), onRegisterArchiveAsEvidence)
             ToolsSubTab.CASES -> {
                 CaseManagementScreen(
                     cases = casesWithCounts,
