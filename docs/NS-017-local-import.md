@@ -1,0 +1,2 @@
+# Local document import
+Select an already accessible authorized file through Android SAF. Known positive size is required. Private storage holds a verified copy and metadata; ZIP export needs additional temporary storage. Registration uses the existing evidence workflow. This is not remote filesystem acquisition, raw imaging or a hardware write blocker. Unknown size and empty files are rejected. A failed export may leave a partial destination.
