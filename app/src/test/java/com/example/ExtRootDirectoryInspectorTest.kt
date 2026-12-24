@@ -1,0 +1,41 @@
+package com.example
+import com.example.data.forensics.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class ExtRootDirectoryInspectorTest {
+    @get:Rule val folder = TemporaryFolder()
+    private fun fixture(): ByteArray {
+        val raw = ByteArray(8192)
+        val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(1024, 16); b.putInt(1028, 8); b.putInt(1056, 8); b.putInt(1064, 16)
+        b.putShort(1080, 0xef53.toShort()); b.putInt(1100, 1); b.putShort(1112, 128); b.putInt(1120, 0x42)
+        b.putInt(2056, 3)
+        val i = 3072 + 128
+        b.putShort(i, 0x4000); b.putInt(i+4, 1024); b.putInt(i+32, 0x80000)
+        b.putShort(i+40, 0xf30a.toShort()); b.putShort(i+42, 1); b.putShort(i+44, 4)
+        b.putShort(i+56, 1); b.putInt(i+60, 5)
+        b.putInt(5120, 2); b.putShort(5124, 12); raw[5126]=1; raw[5127]=2; raw[5128]=46
+        b.putInt(5132, 3); b.putShort(5136, 1012); raw[5138]=4; raw[5139]=1
+        "test".toByteArray().copyInto(raw,5140)
+        return raw
+    }
+    @Test fun readsBoundedDirectoryWithoutWriting() {
+        val raw=fixture()
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) { source ->
+            assertEquals(listOf(".", "test"), ExtRootDirectoryInspector.inspect(source,0,8192).entries.map { it.name })
+            assertTrue(runCatching { ExtRootDirectoryInspector.inspect(source,0,5120) }.isFailure)
+        }
+        assertArrayEquals(raw,file.readBytes())
+    }
+    @Test fun rejectsMalformedRecord() {
+        val raw=fixture(); raw[5124]=0
+        val file=folder.newFile().apply { writeBytes(raw) }
+        withImageFile(file) { assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192) }.isFailure) }
+    }
+}

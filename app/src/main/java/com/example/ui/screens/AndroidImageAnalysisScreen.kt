@@ -74,6 +74,14 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                             val analyzedAt = Instant.now().toString()
                             val gpt = GptImageInspector.inspect(source, selectedSector)
                             val findings = AndroidPartitionAnalyzer.inspect(source, selectedSector)
+                            val roots = findings.filter { it.ext != null }.associate { f ->
+                                f.partition.index to runCatching {
+                                    ExtRootDirectoryInspector.inspect(source, f.byteOffset,
+                                        (f.partition.lastLba - f.partition.firstLba + 1) * selectedSector)
+                                }
+                            }
+                            val standalone = if (findings.isEmpty() && AndroidImageProbe.inspect(source).any { it.filesystem == "ext-family" })
+                                runCatching { ExtRootDirectoryInspector.inspect(source, 0, count) } else null
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
@@ -94,10 +102,21 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     appendLine("مكتمل داخل الصورة: " + f.partition.withinImage)
                                     appendLine("التوقيعات: " + f.signatures.joinToString())
                                     f.ext?.let { appendLine("ext: $it") }
+                                    roots[f.partition.index]?.let { result ->
+                                        result.onSuccess { root ->
+                                            appendLine("سجلات المجلد الجذري الأولية: " + root.entries.size)
+                                            root.entries.forEach { appendLine("inode " + it.inode + " | " + it.name + " | type " + it.type) }
+                                            appendLine(root.limitation)
+                                        }.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
+                                    }
                                     f.f2fs?.let { appendLine("F2FS: $it") }
                                     f.warnings.forEach { appendLine("تحذير: $it") }
                                 }
                                 if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(source).joinToString())
+                                standalone?.onSuccess { root ->
+                                    root.entries.forEach { appendLine("inode " + it.inode + " | " + it.name + " | type " + it.type) }
+                                    appendLine(root.limitation)
+                                }?.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                 appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
                             val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
@@ -112,6 +131,12 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("extGeometry", f.ext?.let { JSONObject().put("blockSize", it.blockSize).put("inodeSize", it.inodeSize).put("blocks", it.blocks).put("extents", it.extents).put("has64Bit", it.has64Bit).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL)
                                     .put("f2fsGeometry", f.f2fs?.let { geometry -> JSONObject().put("copiesAgree", geometry.copiesAgree ?: JSONObject.NULL).put("primary", geometry.primary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL).put("secondary", geometry.secondary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL) } ?: JSONObject.NULL)
                                     .put("warnings", JSONArray(f.warnings)) }))
+                                .put("extRootDirectories", JSONArray(roots.map { (index, result) ->
+                                    JSONObject().put("partitionIndex", index)
+                                        .put("entries", JSONArray(result.getOrNull()?.entries?.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type) } ?: emptyList<JSONObject>()))
+                                        .put("limitation", result.getOrNull()?.limitation ?: result.exceptionOrNull()?.message ?: "Unavailable")
+                                }))
+                                .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
                             rendered to structured.toString(2)

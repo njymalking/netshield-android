@@ -1,0 +1,2 @@
+# Bounded ext root directory inspection
+Supports only non-indexed single-block extent root directories with a depth-zero single extent. Names are escaped byte representations (not Unicode decoding). Records are preliminary, not checksum-verified. Unsupported layouts, truncated partitions and malformed records are rejected. No recursive traversal, file extraction, journal replay, encrypted filename decoding or deleted recovery. Results appear in analysis text and JSON, with text included in PDF/DOCX. Synthetic regression tests cover bounds and malformed records.
