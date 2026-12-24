@@ -15,6 +15,8 @@ class AndroidImageProbeTest {
         val file = folder.newFile().apply { writeBytes(bytes) }
         assertEquals("ext-family", AndroidImageProbe.inspect(file, 2048).single().filesystem)
         assertTrue(AndroidImageProbe.inspect(file).isEmpty())
+        assertTrue(AndroidImageProbe.inspect(file, 2048, 1081).isEmpty())
+        assertEquals(1, AndroidImageProbe.inspect(file, 2048, 1082).size)
         assertArrayEquals(bytes, file.readBytes())
     }
     @Test fun detectsF2fsAndHandlesTruncation() {
