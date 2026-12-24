@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
@@ -53,6 +55,39 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
             catch (e: Exception) { status = e.message ?: "تعذر تنفيذ العملية" }
             finally { busy = false }
+        }
+    }
+    val archiveRoot = remember(context) { File(context.filesDir, "external-acquisitions") }
+    var saved by remember { mutableStateOf(emptyList<ExternalAcquisitionArchive.Record>()) }
+    var exportId by remember { mutableStateOf<String?>(null) }
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val id = exportId
+        exportId = null
+        if (uri != null && id != null) runOperation {
+            val result = withContext(Dispatchers.IO) {
+                val temp = File.createTempFile("external-export-", ".zip", context.cacheDir)
+                try {
+                    temp.outputStream().use { ExternalAcquisitionArchive.export(archiveRoot, id, it) }
+                    val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    val expectedHash = temp.inputStream().use { input ->
+                        val b = ByteArray(65536)
+                        while (true) { val n = input.read(b); if (n < 0) break; digest.update(b, 0, n) }
+                        digest.digest()
+                    }
+                    requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { out ->
+                        temp.inputStream().use { it.copyTo(out) }
+                    }
+                    val actualHash = requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
+                        val md = java.security.MessageDigest.getInstance("SHA-256")
+                        val b = ByteArray(65536)
+                        while (true) { val n = input.read(b); if (n < 0) break; md.update(b, 0, n) }
+                        md.digest()
+                    }
+                    check(java.security.MessageDigest.isEqual(expectedHash, actualHash)) { "Export readback mismatch" }
+                    "تم تصدير الحزمة والتحقق من بصمتها"
+                } finally { temp.delete() }
+            }
+            status = result
         }
     }
     fun refresh() {
@@ -172,6 +207,28 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
             Button(onClick = { cancelled.set(true); status = "طلب الإلغاء؛ ينتظر انتهاء القراءة الحالية" }) { Text("إلغاء النسخ") }
         }
         if (status.isNotBlank()) Text(status)
-        Text("النسخ في مساحة التطبيق الخاصة. تسجيلها في القضايا لم يدمج بعد. لا يشمل الاستخراج الملفات المحذوفة.")
+        Text("الاستحواذات المحفوظة", style = MaterialTheme.typography.titleLarge)
+        Button(enabled = !busy, onClick = { runOperation {
+            saved = withContext(Dispatchers.IO) { ExternalAcquisitionArchive.list(archiveRoot) }
+            status = "عدد السجلات: ${saved.size}"
+        } }) { Text("تحديث سجل الاستحواذات") }
+        saved.forEach { record ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(record.name)
+                    Text("${record.bytes} bytes")
+                    Text(record.sha256)
+                    Button(enabled = !busy, onClick = { runOperation {
+                        withContext(Dispatchers.IO) { ExternalAcquisitionArchive.verify(archiveRoot, record.id) }
+                        status = "بصمة النسخة المحفوظة مطابقة"
+                    } }) { Text("إعادة التحقق") }
+                    Button(enabled = !busy && exportId == null, onClick = {
+                        exportId = record.id
+                        exportLauncher.launch("NetShield-${record.id}.zip")
+                    }) { Text("تصدير حزمة الأدلة ZIP") }
+                }
+            }
+        }
+        Text("النسخ في مساحة التطبيق الخاصة. تسجيلها في القضايا لم يدمج بعد. لا يشمل الاستخراج الملفات المحذوفة. عند فشل التصدير لا تعتمد الملف الناتج.")
     }
 }
