@@ -9,10 +9,10 @@ import java.nio.ByteOrder
 object ExtSuperblockInspector {
     data class Result(val blockSize: Long, val inodeSize: Int, val blocks: Long,
         val extents: Boolean, val has64Bit: Boolean, val exceedsImage: Boolean)
-    fun inspect(image: File, offset: Long = 0): Result {
-        require(image.isFile && offset >= 0)
+    fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
+        require(image.isFile && offset >= 0 && partitionBytes >= 0)
         return RandomAccessFile(image, "r").use { file ->
-            require(offset <= file.length() && file.length() - offset >= 2048) { "Truncated superblock" }
+            require(offset <= file.length() && minOf(file.length() - offset, partitionBytes) >= 2048) { "Truncated superblock" }
             file.seek(offset + 1024)
             val raw = ByteArray(1024)
             file.readFully(raw)
@@ -33,7 +33,7 @@ object ExtSuperblockInspector {
             val blocks = (high shl 32) or u32(4)
             require(blocks > 0 && u32(32) > 0 && u32(40) > 0)
             Result(blockSize, inodeSize, blocks, incompat and 0x40L != 0L, wide,
-                blocks > (file.length() - offset) / blockSize)
+                blocks > minOf(file.length() - offset, partitionBytes) / blockSize)
         }
     }
 }
