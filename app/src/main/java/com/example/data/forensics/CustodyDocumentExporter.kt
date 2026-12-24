@@ -23,6 +23,12 @@ object CustodyDocumentExporter {
         else -> error("Unsupported report format")
     }
 
+    internal fun renderAnalysis(lines: List<String>, format: String): ByteArray = when (format) {
+        "pdf" -> pdf(lines)
+        "docx" -> docx(lines)
+        else -> error("Unsupported analysis document")
+    }
+
     internal fun lines(json: String): List<String> {
         val root = JSONObject(json)
         val events = root.getJSONArray("events")
@@ -100,7 +106,7 @@ object CustodyDocumentExporter {
             return p
         }
         fun layout(line: String): StaticLayout {
-            val heading = line.startsWith("الحدث رقم ") || (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد"))
+            val heading = (line.startsWith("الحدث رقم ") || line.startsWith("القسم رقم ")) || (line.startsWith("درع الشبكة") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد"))
             val technical = line.startsWith("بصمة") || line.startsWith("البصمة") || line.startsWith("البيانات الموقعة")
             val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = navy
@@ -113,7 +119,7 @@ object CustodyDocumentExporter {
         }
         val groups = mutableListOf<MutableList<String>>()
         lines.forEach { line ->
-            if (groups.isEmpty() || line.startsWith("الحدث رقم ") || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد")) groups.add(mutableListOf())
+            if (groups.isEmpty() || (line.startsWith("الحدث رقم ") || line.startsWith("القسم رقم ")) || line in setOf("الملخص التنفيذي", "التسلسل الزمني", "تفاصيل الأحداث", "الملحق الفني للتوقيع", "المراجعة والاعتماد")) groups.add(mutableListOf())
             groups.last().add(line)
         }
         var page = newPage()
@@ -180,7 +186,7 @@ object CustodyDocumentExporter {
                 } else if (timeline && line.startsWith("رقم ")) {
                     val cells = line.split(" | ", limit = 3)
                     append("<w:tr>" + cells.mapIndexed { i, v -> "<w:tc>" + paragraph(v, ltr = i == 1) + "</w:tc>" }.joinToString("") + "</w:tr>")
-                } else if (line.startsWith("الحدث رقم ")) {
+                } else if ((line.startsWith("الحدث رقم ") || line.startsWith("القسم رقم "))) {
                     closeTable()
                     append(paragraph(line, heading = true))
                     append("""<w:tbl><w:tblPr><w:bidiVisual w:val="1"/><w:tblW w:w="5000" w:type="pct"/><w:jc w:val="right"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
