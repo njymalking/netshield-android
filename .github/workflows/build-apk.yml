@@ -102,6 +102,15 @@ jobs:
       - name: Test independent acquisition verification
         run: python3 -m unittest discover -s tools -p test_verify_acquisition.py -v
 
+      - name: Cache Robolectric API 33 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/13-robolectric-9030017-i7
+          key: robolectric-api33-i7-${{ runner.os }}-${{ hashFiles('ci/prepare-robolectric.sh') }}
+
+      - name: Prepare verified Robolectric runtime
+        run: bash ci/prepare-robolectric.sh
+
       - name: Run unit tests
         run: bash ci/run-gradle.sh :app:testDebugUnitTest
 
