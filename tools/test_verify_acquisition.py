@@ -32,5 +32,21 @@ class ArchiveTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(path)
 
+    def test_derived_source_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "derived.zip"
+            evidence = b"abc"
+            sha = hashlib.sha256(evidence).hexdigest()
+            image_sha = "a" * 64
+            metadata = json.dumps({"bytes": 3, "sha256": sha, "method": "EXT_IMAGE_DERIVED_FILE", "imageSha256": image_sha}).encode()
+            manifest = f"{sha}  evidence.bin\n{hashlib.sha256(metadata).hexdigest()}  acquisition.json\n"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("evidence.bin", evidence)
+                archive.writestr("acquisition.json", metadata)
+                archive.writestr("SHA256SUMS.txt", manifest)
+            self.assertEqual(verify(path, trusted_image_sha256=image_sha)["sha256"], sha)
+            with self.assertRaises(ValueError):
+                verify(path, trusted_image_sha256="b" * 64)
+
 if __name__ == "__main__":
     unittest.main()

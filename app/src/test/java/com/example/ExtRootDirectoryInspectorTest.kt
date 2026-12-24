@@ -98,7 +98,7 @@ class ExtRootDirectoryInspectorTest {
     @Test fun verifiedExtractionRequiresAllocationAndMatchingImage() {
         val raw=fixture()
         val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
-        b.putInt(2048,7); b.putInt(2052,7); raw[7168]=0x44
+        b.putInt(2048,7); b.putInt(2052,7); raw[7168]=0x66
         val i=3072+256
         b.putShort(i,0x8000.toShort()); b.putInt(i+4,3); b.putInt(i+32,0x80000)
         b.putShort(i+40,0xf30a.toShort()); b.putShort(i+42,1); b.putShort(i+44,4)

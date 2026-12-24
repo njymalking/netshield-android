@@ -7,9 +7,11 @@ import zipfile
 
 NAMES = {"evidence.bin", "acquisition.json", "SHA256SUMS.txt"}
 
-def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None):
+def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None, trusted_image_sha256=None):
     if trusted_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", trusted_sha256):
         raise ValueError("Invalid trusted evidence digest")
+    if trusted_image_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", trusted_image_sha256):
+        raise ValueError("Invalid trusted image digest")
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
         if len(entries) != 3 or {e.filename for e in entries} != NAMES:
@@ -35,6 +37,9 @@ def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None):
         if hashlib.sha256(metadata).hexdigest() != expected["acquisition.json"]:
             raise ValueError("Metadata digest mismatch")
         record = json.loads(metadata)
+        if trusted_image_sha256 is not None:
+            if record.get("method") != "EXT_IMAGE_DERIVED_FILE" or record.get("imageSha256") != trusted_image_sha256:
+                raise ValueError("Trusted source image digest mismatch")
         size = record["bytes"]
         if type(size) is not int or not 0 < size <= max_bytes:
             raise ValueError("Unsupported evidence size")
@@ -60,8 +65,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
     parser.add_argument("--trusted-sha256", help="Independently recorded evidence SHA-256")
+    parser.add_argument("--trusted-image-sha256", help="Independently recorded source image SHA-256 for derived evidence")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.archive, trusted_sha256=args.trusted_sha256), indent=2))
+        print(json.dumps(verify(args.archive, trusted_sha256=args.trusted_sha256, trusted_image_sha256=args.trusted_image_sha256), indent=2))
     except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, RuntimeError) as exc:
         parser.exit(1, f"Verification failed: {exc}\n")

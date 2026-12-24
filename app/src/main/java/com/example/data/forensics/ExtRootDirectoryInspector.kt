@@ -80,8 +80,11 @@ object ExtRootDirectoryInspector {
             require(i.u32(32) and 0x1000L == 0L) { "Indexed directory unsupported" }
             val size = i.u32(4)
             require(i.u32(108) == 0L && size % block == 0L)
-            return mapped(i,size).flatMap { n -> ExtDirectoryRecords.parse(read(blockOffset(n),block.toInt()).array(),maxInode) }
+            val blocks = mapped(i,size)
+            if (capture != null) require(blocks.all { dataAllocation(it) == ExtAllocationBitmap.State.ALLOCATED }) { "Directory allocation unavailable or free" }
+            return blocks.flatMap { n -> ExtDirectoryRecords.parse(read(blockOffset(n),block.toInt()).array(),maxInode) }
         }
+        if (capture != null) require(inodeAllocation(2) == ExtAllocationBitmap.State.ALLOCATED) { "Root allocation unavailable or free" }
         val root = directory(inode(2))
         if (!recursive) return Result(root, "Unverified non-indexed root directory records")
         val result = mutableListOf<Entry>()
@@ -106,6 +109,7 @@ object ExtRootDirectoryInspector {
                     require(allocation != ExtAllocationBitmap.State.FREE) { "Unallocated inode reference; possible stale record, not confirmed deletion" }
                     require(i.u32(32) and 0x10000804L == 0L) { "Unsupported encrypted, compressed or inline inode" }
                     if (mode == 0x4000 && entry.type == 2) {
+                        if (capture != null) require(allocation == ExtAllocationBitmap.State.ALLOCATED)
                         require(depth < 4 && visited.add(entry.inode)) { "Directory depth or repeated inode limit" }
                         visit(directory(i),path,depth+1)
                     } else if (mode == 0x8000 && entry.type == 1) {

@@ -32,9 +32,45 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
     var format by remember { mutableStateOf("pdf") }
     var verifiedUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var json by remember { mutableStateOf("") }
+    var imageUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var candidates by remember { mutableStateOf(emptyList<ExtDerivedEvidence.Candidate>()) }
+    var selected by remember { mutableStateOf<ExtDerivedEvidence.Candidate?>(null) }
+    var query by remember { mutableStateOf("") }
+    var authorization by remember { mutableStateOf("") }
+    var derived by remember { mutableStateOf<ExternalAcquisitionArchive.Record?>(null) }
+    var derivedUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    val archiveRoot = File(context.filesDir,"external-acquisitions")
+    val exportDerived = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        val record = derived
+        if (uri != null && record != null && !busy) {
+            if (uri == imageUri) {
+                status = "لا يمكن حفظ الدليل فوق الصورة المصدر"
+            } else {
+                busy = true
+                derivedUri = null
+                scope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            val job = coroutineContext[kotlinx.coroutines.Job]
+                            val output = java.io.ByteArrayOutputStream()
+                            ExternalAcquisitionArchive.export(archiveRoot,record.id,output) { job?.isActive == false }
+                            VerifiedReportIO.write(output.toByteArray(),
+                                { requireNotNull(context.contentResolver.openOutputStream(uri,"wt")) },
+                                { requireNotNull(context.contentResolver.openInputStream(uri)) })
+                        }
+                        derivedUri = uri
+                        status = "تم حفظ حزمة الدليل المشتق والتحقق منها"
+                    } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                    catch (e: Exception) { status = "تعذر تصدير الدليل: " + e.message }
+                    finally { busy = false }
+                }
+            }
+        }
+    }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val uri = result.data?.data
-        if (uri != null && !busy && report.isNotBlank()) {
+        if (uri != null && uri == imageUri) { status = "لا يمكن حفظ التقرير فوق الصورة المصدر" }
+        else if (uri != null && !busy && report.isNotBlank()) {
             val snapshot = report
             val selectedFormat = format
             val jsonSnapshot = json
@@ -60,6 +96,13 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
             busy = true
             report = ""
             json = ""
+            imageUri = null
+            candidates = emptyList()
+            selected = null
+            derived = null
+            derivedUri = null
+            query = ""
+            authorization = ""
             verifiedUri = null
             status = "جارٍ قراءة الصورة والتحقق منها"
             val selectedSector = sector
@@ -139,11 +182,21 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
-                            rendered to structured.toString(2)
+                            val available = findings.flatMap { f ->
+                                roots[f.partition.index]?.getOrNull()?.entries.orEmpty()
+                                    .filter(ExtDerivedEvidence::eligible).map { e ->
+                                        ExtDerivedEvidence.Candidate(f.partition.index,f.byteOffset,
+                                            (f.partition.lastLba-f.partition.firstLba+1)*selectedSector,hash,e)
+                                    }
+                            } + standalone?.getOrNull()?.entries.orEmpty().filter(ExtDerivedEvidence::eligible)
+                                .map { e -> ExtDerivedEvidence.Candidate(null,0,count,hash,e) }
+                            Triple(rendered,structured.toString(2),available)
                         }
                     }
                     report = output.first
                     json = output.second
+                    candidates = output.third
+                    imageUri = uri
                     status = "اكتمل الفحص الأولي"
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
                 finally { busy = false }
@@ -179,6 +232,51 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                 })
             }, enabled = !busy) { Text("حفظ تقرير التحليل") }
             verifiedUri?.let { uri -> Button(onClick = { onRegister(uri) }, enabled = !busy) { Text("تسجيل التقرير المتحقق منه كدليل مشتق") } }
+            if (candidates.isNotEmpty()) {
+                Text("استخراج ملف مشتق", style = MaterialTheme.typography.titleMedium)
+                Text("الملفات المؤهلة: " + candidates.size + " — حتى 512 KiB للملف. خرائط التخصيص مؤشرات غير مثبتة ببصمات البيانات الوصفية.")
+                OutlinedTextField(value = query,onValueChange = { query = it },label = { Text("البحث في المسار") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                val matches = candidates.filter { it.entry.path.contains(query,ignoreCase = true) }
+                Text("النتائج: " + matches.size + " (عرض أول 50)")
+                matches.take(50).forEach { candidate ->
+                    OutlinedButton(onClick = { selected = candidate; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
+                        Text((if (selected == candidate) "✓ " else "") + (candidate.partitionIndex?.let { "P$it " } ?: "") + candidate.entry.path + " | " + candidate.entry.size + " B")
+                    }
+                }
+                selected?.let { candidate ->
+                    Text("المحدد: " + candidate.entry.path + "\nSHA-256: " + candidate.entry.sha256)
+                    OutlinedTextField(value = authorization,onValueChange = { authorization = it.take(512) },label = { Text("مرجع تصريح الفحص") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                    Button(onClick = {
+                        val sourceUri = imageUri
+                        val auth = authorization.trim()
+                        if (sourceUri != null && auth.isNotEmpty()) {
+                            busy = true
+                            derived = null
+                            derivedUri = null
+                            status = "جارٍ استخراج الملف وإعادة التحقق من الصورة"
+                            scope.launch {
+                                try {
+                                    derived = withContext(Dispatchers.IO) {
+                                        val job = coroutineContext[kotlinx.coroutines.Job]
+                                        val descriptor = requireNotNull(context.contentResolver.openFileDescriptor(sourceUri,"r"))
+                                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+                                            ExtDerivedEvidence.acquire(archiveRoot,ChannelImageSource(stream.channel),candidate,auth) { job?.isActive == false }
+                                        }
+                                    }
+                                    status = "تم حفظ الدليل المشتق في التخزين الخاص"
+                                } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch (e: Exception) { status = "تعذر الاستخراج: " + e.message }
+                                finally { busy = false }
+                            }
+                        }
+                    },enabled = !busy && authorization.isNotBlank()) { Text("استخراج الملف والتحقق منه") }
+                }
+                derived?.let { record ->
+                    Text("الدليل المحفوظ: " + record.id + "\nSHA-256: " + record.sha256)
+                    Button(onClick = { exportDerived.launch("netshield-derived-" + record.id + ".zip") },enabled = !busy) { Text("تصدير حزمة الدليل ZIP") }
+                }
+                derivedUri?.let { uri -> Button(onClick = { onRegister(uri) },enabled = !busy) { Text("تسجيل حزمة الدليل المشتق المتحقق منها") } }
+            } else Text("لا توجد ملفات مؤهلة للاستخراج وفق الشروط الحالية.")
             report.lines().filter { it.isNotBlank() }.forEach { line ->
                 if (line.startsWith("القسم رقم") || line.startsWith("درع الشبكة") || line == "الملخص التنفيذي")
                     Text(line, style = MaterialTheme.typography.titleMedium)
