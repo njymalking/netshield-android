@@ -9,6 +9,7 @@ object ExtRootDirectoryInspector {
     data class Result(val entries: List<Entry>, val limitation: String)
     fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }, captureFilter: (Entry) -> Boolean = { true }, capture: ((Entry, ByteArray) -> Unit)? = null): Result {
         val geometry = ExtSuperblockInspector.inspect(source, offset, bytes)
+        require(geometry.checksum in setOf("VALID","NOT_PRESENT")) { "Superblock checksum invalid or unsupported" }
         val limit = minOf(bytes, source.length() - offset, if (geometry.blocks <= Long.MAX_VALUE / geometry.blockSize) geometry.blocks * geometry.blockSize else Long.MAX_VALUE)
         fun read(at: Long, size: Int): ByteBuffer {
             if (cancelled()) throw java.util.concurrent.CancellationException()

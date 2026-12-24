@@ -7,7 +7,7 @@ import java.nio.ByteOrder
 /** Preliminary ext superblock inspection; not a filesystem consistency check. */
 object ExtSuperblockInspector {
     data class Result(val blockSize: Long, val inodeSize: Int, val blocks: Long,
-        val extents: Boolean, val has64Bit: Boolean, val exceedsImage: Boolean)
+        val extents: Boolean, val has64Bit: Boolean, val exceedsImage: Boolean, val checksum: String = "NOT_PRESENT")
     fun inspect(image: File, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result = withImageFile(image) { inspect(it, offset, partitionBytes) }
     fun inspect(image: ImageReadSource, offset: Long = 0, partitionBytes: Long = Long.MAX_VALUE): Result {
         require(offset >= 0 && partitionBytes >= 0)
@@ -32,8 +32,11 @@ object ExtSuperblockInspector {
             require(high <= 0x7fffffffL) { "Unsupported block count" }
             val blocks = (high shl 32) or u32(4)
             require(blocks > 0 && u32(32) > 0 && u32(40) > 0)
+            val checksum = if (u32(100) and 0x400L == 0L) "NOT_PRESENT"
+                else if ((raw[373].toInt() and 255) != 1) "UNSUPPORTED"
+                else if (ExtMetadataChecksum.crc32c(raw,1020) == u32(1020)) "VALID" else "INVALID"
             Result(blockSize, inodeSize, blocks, incompat and 0x40L != 0L, wide,
-                blocks > minOf(file.length() - offset, partitionBytes) / blockSize)
+                blocks > minOf(file.length() - offset, partitionBytes) / blockSize, checksum)
         }
     }
 }

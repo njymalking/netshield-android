@@ -125,6 +125,34 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                             }
                             val standalone = if (findings.isEmpty() && AndroidImageProbe.inspect(source).any { it.filesystem == "ext-family" })
                                 runCatching { ExtRootDirectoryInspector.inspect(source, 0, count, recursive = true, cancelled = { job?.isActive == false }) } else null
+                            val deleted = findings.filter { it.ext != null }.take(8).associate { f ->
+                                f.partition.index to runCatching {
+                                    ExtDeletedInodeInspector.inspect(source,f.byteOffset,
+                                        (f.partition.lastLba-f.partition.firstLba+1)*selectedSector,cancelled = { job?.isActive == false })
+                                }
+                            }
+                            val standaloneDeleted = if (standalone != null)
+                                runCatching { ExtDeletedInodeInspector.inspect(source,0,count,cancelled = { job?.isActive == false }) } else null
+                            fun deletedJson(result: Result<ExtDeletedInodeInspector.Result>): JSONObject {
+                                val scan=result.getOrNull() ?: return JSONObject().put("error",result.exceptionOrNull()?.message ?: "Unavailable")
+                                return JSONObject().put("scanned",scan.scanned).put("free",scan.free)
+                                    .put("unavailable",scan.unavailable).put("firstInode",scan.firstInode)
+                                    .put("nextInode",scan.nextInode ?: JSONObject.NULL).put("limitation",scan.limitation)
+                                    .put("candidates",JSONArray(scan.candidates.map { c -> JSONObject().put("inode",c.inode)
+                                        .put("inodeByteOffset",c.inodeByteOffset).put("bytes",c.size ?: JSONObject.NULL)
+                                        .put("deletionEpoch",c.deletionEpoch).put("modifiedEpoch",c.modifiedEpoch)
+                                        .put("mode",c.mode).put("generation",c.generation).put("extentHeaderPresent",c.extentHeaderPresent) }))
+                            }
+                            fun StringBuilder.appendDeleted(result: Result<ExtDeletedInodeInspector.Result>) {
+                                result.onSuccess { scan ->
+                                    appendLine("مسح آثار الحذف: " + scan.scanned + " | غير مخصصة: " + scan.free + " | غير متاحة: " + scan.unavailable)
+                                    appendLine("مرشحات غير مؤكدة: " + scan.candidates.size + " | بداية: " + scan.firstInode + " | التالي: " + (scan.nextInode ?: "—"))
+                                    scan.candidates.forEach { c ->
+                                        appendLine("inode " + c.inode + " | offset " + c.inodeByteOffset + " | bytes " + (c.size ?: "?") + " | dtime " + c.deletionEpoch + " | extent header " + c.extentHeaderPresent)
+                                    }
+                                    appendLine(scan.limitation)
+                                }.onFailure { appendLine("مسح آثار الحذف غير متاح: " + it.message) }
+                            }
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
@@ -152,6 +180,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                             appendLine(root.limitation)
                                         }.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                     }
+                                    deleted[f.partition.index]?.let { appendDeleted(it) }
+                                    if (f.ext != null && f.partition.index !in deleted) appendLine("لم يُمسح القسم ضمن حد ثمانية أقسام")
                                     f.f2fs?.let { appendLine("F2FS: $it") }
                                     f.warnings.forEach { appendLine("تحذير: $it") }
                                 }
@@ -160,6 +190,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "") + " | inode allocation " + it.inodeAllocation + " | data allocation " + it.dataAllocation + " | holes " + it.holeBlocks + " | unwritten " + it.unwrittenBlocks) }
                                     appendLine(root.limitation)
                                 }?.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
+                                standaloneDeleted?.let { appendDeleted(it) }
                                 appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
                             val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
@@ -171,7 +202,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("firstLba", f.partition.firstLba).put("lastLba", f.partition.lastLba)
                                     .put("byteOffset", f.byteOffset).put("withinImage", f.partition.withinImage)
                                     .put("signatures", JSONArray(f.signatures.map { it.filesystem }))
-                                    .put("extGeometry", f.ext?.let { JSONObject().put("blockSize", it.blockSize).put("inodeSize", it.inodeSize).put("blocks", it.blocks).put("extents", it.extents).put("has64Bit", it.has64Bit).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL)
+                                    .put("extGeometry", f.ext?.let { JSONObject().put("blockSize", it.blockSize).put("inodeSize", it.inodeSize).put("blocks", it.blocks).put("extents", it.extents).put("has64Bit", it.has64Bit).put("exceedsImage", it.exceedsImage).put("checksum",it.checksum) } ?: JSONObject.NULL)
                                     .put("f2fsGeometry", f.f2fs?.let { geometry -> JSONObject().put("copiesAgree", geometry.copiesAgree ?: JSONObject.NULL).put("primary", geometry.primary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL).put("secondary", geometry.secondary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL) } ?: JSONObject.NULL)
                                     .put("warnings", JSONArray(f.warnings)) }))
                                 .put("extRootDirectories", JSONArray(roots.map { (index, result) ->
@@ -180,6 +211,9 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                         .put("limitation", result.getOrNull()?.limitation ?: result.exceptionOrNull()?.message ?: "Unavailable")
                                 }))
                                 .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("holeBlocks", it.holeBlocks).put("unwrittenBlocks", it.unwrittenBlocks).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
+                                .put("extDeletedInodeScans",JSONArray(deleted.map { (index,result) -> deletedJson(result).put("partitionIndex",index) }))
+                                .put("standaloneExtDeletedScan",standaloneDeleted?.let { deletedJson(it) } ?: JSONObject.NULL)
+                                .put("deletedScanPartitionLimit",8)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
                             val available = findings.flatMap { f ->
