@@ -92,7 +92,7 @@ class ExtRootDirectoryInspectorTest {
     @Test fun cancellationStopsRead() {
         val file=folder.newFile().apply { writeBytes(fixture()) }
         withImageFile(file) {
-            assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192,true) { true } }.exceptionOrNull() is java.util.concurrent.CancellationException)
+            assertTrue(runCatching { ExtRootDirectoryInspector.inspect(it,0,8192,true, cancelled = { true }) }.exceptionOrNull() is java.util.concurrent.CancellationException)
         }
     }
     @Test fun verifiedExtractionRequiresAllocationAndMatchingImage() {
