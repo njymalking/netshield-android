@@ -20,9 +20,10 @@ object ExtRootDirectoryInspector {
         fun ByteBuffer.u32(at: Int) = getInt(at).toLong() and 0xffffffffL
         fun ByteBuffer.u16(at: Int) = getShort(at).toInt() and 65535
         val sb = read(1024, 1024)
+        val integrity = ExtMetadataIntegrity(sb.array())
         val incompat = sb.u32(96)
         // Only filetype, extents, 64-bit, flex_bg and journal recovery flags.
-        require(incompat and 0x2c6L.inv() == 0L) { "Unsupported ext incompatible features" }
+        require(incompat and 0x22c6L.inv() == 0L) { "Unsupported ext incompatible features" }
         require(incompat and 2L != 0L) { "Legacy directory format unsupported" }
         require(geometry.blockSize <= 4096 && sb.u32(40) >= 2)
         val block = geometry.blockSize
@@ -42,7 +43,9 @@ object ExtRootDirectoryInspector {
         val dirty = incompat and 4L != 0L
         fun descriptor(group: Long): ByteBuffer {
             require(group >= 0 && firstData < geometry.blocks && group <= (geometry.blocks-1-firstData)/perBlockGroup)
-            return read(descriptorStart + group*descriptorSize, descriptorSize)
+            val d = read(descriptorStart + group*descriptorSize, descriptorSize)
+            require(integrity.group(group,d.array())) { "Group descriptor checksum mismatch" }
+            return d
         }
         val bitmapCache = object : LinkedHashMap<Pair<Long,Boolean>,ByteArray>(32,0.75f,true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Long,Boolean>,ByteArray>?): Boolean = size > 32
@@ -59,6 +62,7 @@ object ExtRootDirectoryInspector {
                 val high = if (geometry.has64Bit) d.u32(field+32) else 0L
                 val bitmap = (high shl 32) or d.u32(field)
                 val raw = read(blockOffset(bitmap),block.toInt()).array()
+                require(integrity.bitmap(d.array(),raw,inodeBit,if(inodeBit) perGroup else perBlockGroup)) { "Bitmap checksum mismatch" }
                 bitmapCache[key] = raw
                 ExtAllocationBitmap.bit(raw,index)
             } catch (e: java.util.concurrent.CancellationException) { throw e } catch (e: Exception) { ExtAllocationBitmap.State.UNKNOWN }
@@ -74,27 +78,35 @@ object ExtRootDirectoryInspector {
             val table = blockOffset((high shl 32) or descriptor.u32(8))
             val relative = index*geometry.inodeSize
             require(table <= Long.MAX_VALUE-relative)
-            return read(table+relative, geometry.inodeSize)
+            val raw = read(table+relative, geometry.inodeSize)
+            require(integrity.inode(number,raw.array())) { "Inode checksum mismatch" }
+            return raw
         }
-        fun mapped(i: ByteBuffer, size: Long): List<Long> {
+        fun mapped(i: ByteBuffer, size: Long, number: Long): List<Long> {
             require(i.u32(32) and 0x80000L != 0L)
             require(size > 0 && size <= block*128)
             return ExtExtentMap.directoryBlocks(i, ((size+block-1)/block).toInt(), geometry.blocks) { n ->
-                read(blockOffset(n),block.toInt()).array()
+                val raw=read(blockOffset(n),block.toInt()).array()
+                require(integrity.extent(number,i.u32(100),raw)) { "Extent checksum mismatch" }
+                raw
             }
         }
-        fun directory(i: ByteBuffer): List<Entry> {
+        fun directory(i: ByteBuffer, number: Long): List<Entry> {
             require(i.u16(0) and 0xf000 == 0x4000)
             require(i.u32(32) and 0x10000804L == 0L) { "Unsupported directory flags" }
             require(i.u32(32) and 0x1000L == 0L) { "Indexed directory unsupported" }
             val size = i.u32(4)
             require(i.u32(108) == 0L && size % block == 0L)
-            val blocks = mapped(i,size)
+            val blocks = mapped(i,size,number)
             if (capture != null) require(blocks.all { dataAllocation(it) == ExtAllocationBitmap.State.ALLOCATED }) { "Directory allocation unavailable or free" }
-            return blocks.flatMap { n -> ExtDirectoryRecords.parse(read(blockOffset(n),block.toInt()).array(),maxInode) }
+            return blocks.flatMap { n ->
+                val raw=read(blockOffset(n),block.toInt()).array()
+                require(integrity.directory(number,i.u32(100),raw)) { "Directory checksum mismatch" }
+                ExtDirectoryRecords.parse(raw,maxInode)
+            }
         }
         if (capture != null) require(inodeAllocation(2) == ExtAllocationBitmap.State.ALLOCATED) { "Root allocation unavailable or free" }
-        val root = directory(inode(2))
+        val root = directory(inode(2),2)
         if (!recursive) return Result(root, "Unverified non-indexed root directory records")
         val result = mutableListOf<Entry>()
         val visited = mutableSetOf(2L)
@@ -120,7 +132,7 @@ object ExtRootDirectoryInspector {
                     if (mode == 0x4000 && entry.type == 2) {
                         if (capture != null) require(allocation == ExtAllocationBitmap.State.ALLOCATED)
                         require(depth < 4 && visited.add(entry.inode)) { "Directory depth or repeated inode limit" }
-                        visit(directory(i),path,depth+1)
+                        visit(directory(i,entry.inode),path,depth+1)
                     } else if (mode == 0x8000 && entry.type == 1) {
                         require(size <= ExtRegularFileMap.MAX_BYTES && size <= budget) { "File size or fingerprint budget exceeded" }
                         budget -= size
@@ -131,7 +143,9 @@ object ExtRootDirectoryInspector {
                             require(i.u32(32) and 0x80000L != 0L) { "Non-extent file unsupported" }
                             ExtRegularFileMap.map(i,((size+block-1)/block).toInt(),geometry.blocks) { n ->
                                 if (capture != null) require(dataAllocation(n) == ExtAllocationBitmap.State.ALLOCATED) { "Extent node allocation unavailable" }
-                                read(blockOffset(n),block.toInt()).array()
+                                val raw=read(blockOffset(n),block.toInt()).array()
+                                require(integrity.extent(entry.inode,i.u32(100),raw)) { "Extent checksum mismatch" }
+                                raw
                             }
                         } else emptyList()
                         val physical = blocks.mapNotNull { it.physical }
@@ -164,6 +178,6 @@ object ExtRootDirectoryInspector {
             }
         }
         visit(root,"",0)
-        return Result(result,"Preliminary records; allocation bitmap hints only (checksums unverified), no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per directory, 8 MiB per regular file, 64 MiB hash budget; journalRecoveryRequired=$dirty; truncated=$truncated")
+        return Result(result,"Preliminary records; allocation hints; metadata CRC32C ${integrity.enabled}; absent checksums not verified, no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per directory, 8 MiB per regular file, 64 MiB hash budget; journalRecoveryRequired=$dirty; truncated=$truncated")
     }
 }

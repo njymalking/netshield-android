@@ -30,8 +30,9 @@ object ExtDeletedInodeInspector {
         fun ByteBuffer.u32(at: Int)=getInt(at).toLong() and 0xffffffffL
         fun ByteBuffer.u16(at: Int)=getShort(at).toInt() and 65535
         val sb=read(1024,1024)
+        val integrity=ExtMetadataIntegrity(sb.array())
         val incompat=sb.u32(96)
-        require(incompat and 0x2c6L.inv()==0L && incompat and 4L==0L) { "Unsupported features or journal recovery required" }
+        require(incompat and 0x22c6L.inv()==0L && incompat and 4L==0L) { "Unsupported features or journal recovery required" }
         val perGroup=sb.u32(40)
         val blocksPerGroup=sb.u32(32)
         val firstData=sb.u32(20)
@@ -54,10 +55,12 @@ object ExtDeletedInodeInspector {
             try {
                 require(group<=(geo.blocks-1-firstData)/blocksPerGroup)
                 val d=read(descriptorStart+group*descriptorSize,descriptorSize)
+                require(integrity.group(group,d.array()))
                 require(d.u16(18) and 1==0)
                 fun pointer(field: Int): Long = ((if(geo.has64Bit) d.u32(field+32) else 0L) shl 32) or d.u32(field)
                 val t=blockOffset(pointer(8))
                 val map=read(blockOffset(pointer(4)),block.toInt()).array()
+                require(integrity.bitmap(d.array(),map,true,perGroup))
                 table=t; bitmap=map
             } catch(e: CancellationException) { throw e } catch(_: Exception) { }
         }
@@ -83,6 +86,7 @@ object ExtDeletedInodeInspector {
                     val mode=i.u16(0)
                     val deletion=i.u32(20)
                     if(mode and 0xf000==0x8000 && i.u16(26)==0 && deletion>0) {
+                        require(integrity.inode(n,i.array())) { "Stale inode checksum mismatch" }
                         val high=i.u32(108)
                         val size=if(high<=0x7fffffffL) (high shl 32) or i.u32(4) else null
                         candidates.add(Candidate(n,offset+at,size,deletion,i.u32(16),mode,
@@ -93,6 +97,6 @@ object ExtDeletedInodeInspector {
             n++
         }
         return Result(candidates,scanned,free,unavailable,first,if(n<=total) n else null,
-            "Unverified allocation and inode metadata hints; no names, payload reads or recovery; only free regular inodes with zero links and nonzero raw deletion field; checksums of group/bitmap/inode not verified")
+            "Unverified allocation and inode metadata hints; no names, payload reads or recovery; only free regular inodes with zero links and nonzero raw deletion field; metadata CRC32C checks enabled=${integrity.enabled}; absent checksums not verified")
     }
 }
