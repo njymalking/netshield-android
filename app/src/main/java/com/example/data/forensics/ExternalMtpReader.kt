@@ -41,6 +41,19 @@ object ExternalMtpReader {
                 return n.toInt()
             }
         }
-        return stream.use { ExternalLogicalCopy.copy(context, it, destination, cancelled, progress) }
+        val result = stream.use { ExternalLogicalCopy.copy(context, it, destination, cancelled, progress) }
+        try {
+            check(!cancelled()) { "Acquisition cancelled or source disconnected" }
+            val after = requireNotNull(device.getObjectInfo(entry.handle)) { "Source metadata unavailable after copy" }
+            check(after.storageId == current.storageId && after.name == current.name &&
+                after.compressedSizeLong == current.compressedSizeLong &&
+                after.dateModified == current.dateModified && after.format == current.format) {
+                "Source metadata changed during acquisition"
+            }
+            return result
+        } catch (e: Throwable) {
+            if (!destination.delete()) e.addSuppressed(IllegalStateException("Unverified destination cleanup failed"))
+            throw e
+        }
     }
 }
