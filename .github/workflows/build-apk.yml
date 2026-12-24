@@ -99,6 +99,9 @@ jobs:
           "$RUNNER_TEMP/custody-verify/bin/python" -m pip install cryptography==46.0.5
           "$RUNNER_TEMP/custody-verify/bin/python" tools/verify_custody.py --self-test
 
+      - name: Test independent acquisition verification
+        run: python3 -m unittest discover -s tools -p test_verify_acquisition.py -v
+
       - name: Run unit tests
         run: bash ci/run-gradle.sh :app:testDebugUnitTest
 

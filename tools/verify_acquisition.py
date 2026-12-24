@@ -7,7 +7,9 @@ import zipfile
 
 NAMES = {"evidence.bin", "acquisition.json", "SHA256SUMS.txt"}
 
-def verify(path, max_bytes=128 * 1024**3):
+def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None):
+    if trusted_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", trusted_sha256):
+        raise ValueError("Invalid trusted evidence digest")
     with zipfile.ZipFile(path) as archive:
         entries = archive.infolist()
         if len(entries) != 3 or {e.filename for e in entries} != NAMES:
@@ -49,14 +51,17 @@ def verify(path, max_bytes=128 * 1024**3):
         actual = digest.hexdigest()
         if count != size or actual != expected["evidence.bin"] or actual != record["sha256"]:
             raise ValueError("Evidence integrity mismatch")
+        if trusted_sha256 is not None and actual != trusted_sha256:
+            raise ValueError("Trusted evidence digest mismatch")
         return {"bytes": count, "sha256": actual, "status": "consistent",
                 "limitation": "Unsigned manifest; consistency is not authenticity"}
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive")
+    parser.add_argument("--trusted-sha256", help="Independently recorded evidence SHA-256")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.archive), indent=2))
+        print(json.dumps(verify(args.archive, trusted_sha256=args.trusted_sha256), indent=2))
     except (ValueError, KeyError, TypeError, OSError, zipfile.BadZipFile, RuntimeError) as exc:
         parser.exit(1, f"Verification failed: {exc}\n")

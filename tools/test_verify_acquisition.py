@@ -23,6 +23,11 @@ class ArchiveTests(unittest.TestCase):
                         archive.writestr("../unexpected", b"x")
                 if payload == evidence and not extra:
                     self.assertEqual(verify(path)["sha256"], sha)
+                    self.assertEqual(verify(path, trusted_sha256=sha)["sha256"], sha)
+                    with self.assertRaises(ValueError):
+                        verify(path, trusted_sha256="0" * 64)
+                    with self.assertRaises(ValueError):
+                        verify(path, max_bytes=2)
                 else:
                     with self.assertRaises(ValueError):
                         verify(path)
