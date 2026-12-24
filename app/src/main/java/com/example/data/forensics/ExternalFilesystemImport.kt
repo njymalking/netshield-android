@@ -13,14 +13,19 @@ object ExternalFilesystemImport {
         require(source.length() == context.expectedBytes) { "Source size mismatch" }
         val size = source.length()
         val modified = source.lastModified()
+        var copied = false
+        try {
         val result = source.inputStream().use {
             ExternalLogicalCopy.copy(context, it, destination, cancelled, progress,
-                ExternalAcquisitionPolicy.Operation.FILESYSTEM_READ)
+                ExternalAcquisitionPolicy.Operation.FILESYSTEM_READ).also { copied = true }
         }
         if (source.length() != size || source.lastModified() != modified || cancelled()) {
-            check(destination.delete()) { "Unstable acquisition; destination cleanup failed" }
             error("Source metadata changed or acquisition cancelled")
         }
         return result
+        } catch (e: Throwable) {
+            if (copied && !destination.delete()) e.addSuppressed(IllegalStateException("Destination cleanup failed"))
+            throw e
+        }
     }
 }

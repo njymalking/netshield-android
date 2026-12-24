@@ -37,6 +37,14 @@ object GptImageInspector {
                 val stride = u32(84)
                 if (alt <= 0 || alt == lba || first < 2 || last < first || entries < 2 ||
                     count == 0L || stride < 128 || stride % 128 != 0L) return null
+                if (lba in first..last || alt in first..last) return null
+                if (count <= 65536 && stride <= 4096) {
+                    val arraySectors = (count * stride + sectorSize - 1) / sectorSize
+                    if (entries > Long.MAX_VALUE - arraySectors) return null
+                    val end = entries + arraySectors - 1
+                    if (lba in entries..end || alt in entries..end ||
+                        (entries <= last && end >= first)) return null
+                }
                 val expected = u32(16)
                 val header = raw.copyOf(size.toInt())
                 header.fill(0, 16, 20)
@@ -72,7 +80,10 @@ object GptImageInspector {
                         if ((0 until 16).all { data[pos + it] == 0.toByte() }) continue
                         val first = b.getLong(pos + 32)
                         val last = b.getLong(pos + 40)
-                        if (first < chosen.firstUsable || last < first || last > chosen.lastUsable) continue
+                        if (first < chosen.firstUsable || last < first || last > chosen.lastUsable) {
+                            warnings.add("Invalid GPT partition bounds at entry ${i + 1}")
+                            continue
+                        }
                         val name = String(data, pos + 56, 72, Charsets.UTF_16LE).substringBefore('\u0000')
                         add(Partition(i + 1, first, last, name, last < sectors))
                     }

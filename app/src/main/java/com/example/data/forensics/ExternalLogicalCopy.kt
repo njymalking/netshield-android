@@ -37,6 +37,7 @@ object ExternalLogicalCopy {
             }
             check(!cancelled() && total == expected) { "Incomplete acquisition" }
             val verify = MessageDigest.getInstance("SHA-256")
+            var verifiedBytes = 0L
             destination.inputStream().use { input ->
                 val buffer = ByteArray(65536)
                 while (true) {
@@ -44,12 +45,14 @@ object ExternalLogicalCopy {
                     val n = input.read(buffer)
                     if (n < 0) break
                     check(n > 0) { "Destination returned no data" }
+                    check(n.toLong() <= total - verifiedBytes) { "Destination exceeds acquired size" }
+                    verifiedBytes += n
                     verify.update(buffer, 0, n)
                 }
             }
             check(!cancelled()) { "Cancelled" }
             val hash = digest.digest()
-            check(destination.length() == total && MessageDigest.isEqual(hash, verify.digest())) { "Readback verification failed" }
+            check(verifiedBytes == total && destination.length() == total && MessageDigest.isEqual(hash, verify.digest())) { "Readback verification failed" }
             return Result(total, hash.joinToString("") { "%02x".format(it.toInt() and 255) })
         } catch (e: Throwable) {
             if (!destination.delete()) e.addSuppressed(IllegalStateException("Incomplete destination could not be removed"))
