@@ -17,26 +17,38 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
 import java.security.MessageDigest
+import org.json.JSONObject
+import org.json.JSONArray
+import java.time.Instant
 
 @Composable
-fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
+fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (android.net.Uri) -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sector by remember { mutableStateOf(512) }
     var busy by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+    var format by remember { mutableStateOf("pdf") }
+    var verifiedUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var json by remember { mutableStateOf("") }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
         if (uri != null && !busy && report.isNotBlank()) {
             val snapshot = report
+            val selectedFormat = format
+            val jsonSnapshot = json
+            verifiedUri = null
             busy = true
             scope.launch {
                 try {
                     withContext(Dispatchers.IO) {
-                        val bytes = snapshot.toByteArray(Charsets.UTF_8)
+                        val bytes = if (selectedFormat == "json") jsonSnapshot.toByteArray(Charsets.UTF_8)
+                            else CustodyDocumentExporter.renderAnalysis(snapshot.lines(), selectedFormat)
                         context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
                         check(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }.contentEquals(bytes))
                     }
+                    verifiedUri = uri
                     status = "تم حفظ التقرير والتحقق من مطابقته"
                 } catch (e: Exception) { status = "تعذر حفظ التقرير: " + e.message }
                 finally { busy = false }
@@ -47,11 +59,13 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
         if (uri != null && !busy) {
             busy = true
             report = ""
+            json = ""
+            verifiedUri = null
             status = "جارٍ نسخ الصورة وفحصها"
             val selectedSector = sector
             scope.launch {
                 try {
-                    report = withContext(Dispatchers.IO) {
+                    val output = withContext(Dispatchers.IO) {
                         val temp = File.createTempFile("android-image-", ".img", context.cacheDir)
                         try {
                             val digest = MessageDigest.getInstance("SHA-256")
@@ -87,8 +101,10 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
                             check(hash == verify.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
                             val gpt = GptImageInspector.inspect(temp, selectedSector)
                             val findings = AndroidPartitionAnalyzer.inspect(temp, selectedSector)
-                            buildString {
-                                appendLine("NetShield — تحليل صورة أندرويد")
+                            val rendered = buildString {
+                                appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
+                                appendLine("الملخص التنفيذي")
+                                appendLine("وقت التحليل UTC: " + Instant.now())
                                 appendLine("الحجم: $count بايت")
                                 appendLine("SHA-256: $hash")
                                 appendLine("حجم القطاع: $selectedSector")
@@ -98,7 +114,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
                                 appendLine("عدد الأقسام المقبولة: " + findings.size)
                                 findings.forEach { f ->
                                     appendLine()
-                                    appendLine("القسم " + f.partition.index + ": " + f.partition.name)
+                                    appendLine("القسم رقم " + f.partition.index)
+                                    appendLine("الاسم: " + f.partition.name)
                                     appendLine("LBA: " + f.partition.firstLba + " - " + f.partition.lastLba)
                                     appendLine("الإزاحة: " + f.byteOffset)
                                     appendLine("مكتمل داخل الصورة: " + f.partition.withinImage)
@@ -110,8 +127,24 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
                                 if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(temp).joinToString())
                                 appendLine("فحص أولي لنسخة محلية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
+                            val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
+                                .put("analyzedAtUtc", Instant.now().toString())
+                                .put("imageBytes", count).put("imageSha256", hash).put("sectorSize", selectedSector)
+                                .put("warnings", JSONArray(gpt.warnings))
+                                .put("partitions", JSONArray(findings.map { f -> JSONObject()
+                                    .put("index", f.partition.index).put("name", f.partition.name)
+                                    .put("firstLba", f.partition.firstLba).put("lastLba", f.partition.lastLba)
+                                    .put("byteOffset", f.byteOffset).put("withinImage", f.partition.withinImage)
+                                    .put("signatures", JSONArray(f.signatures.map { it.filesystem }))
+                                    .put("extGeometry", f.ext?.toString() ?: JSONObject.NULL)
+                                    .put("f2fsGeometry", f.f2fs?.toString() ?: JSONObject.NULL)
+                                    .put("warnings", JSONArray(f.warnings)) }))
+                                .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
+                            rendered to structured.toString(2)
                         } finally { temp.delete() }
                     }
+                    report = output.first
+                    json = output.second
                     status = "اكتمل الفحص الأولي"
                 } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
                 finally { busy = false }
@@ -130,8 +163,28 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier) {
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         if (status.isNotBlank()) Text(status)
         if (report.isNotBlank()) {
-            Button(onClick = { save.launch("netshield-android-analysis.txt") }, enabled = !busy) { Text("حفظ تقرير التحليل") }
-            Text(report)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("pdf", "docx", "json").forEach { f ->
+                    FilterChip(selected = format == f, onClick = { format = f }, enabled = !busy, label = { Text(f.uppercase()) })
+                }
+            }
+            Button(onClick = {
+                save.launch(android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                    type = when (format) {
+                        "pdf" -> "application/pdf"
+                        "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                        else -> "application/json"
+                    }
+                    putExtra(android.content.Intent.EXTRA_TITLE, "netshield-android-analysis.$format")
+                })
+            }, enabled = !busy) { Text("حفظ تقرير التحليل") }
+            verifiedUri?.let { uri -> Button(onClick = { onRegister(uri) }, enabled = !busy) { Text("تسجيل التقرير المتحقق منه كدليل مشتق") } }
+            report.lines().filter { it.isNotBlank() }.forEach { line ->
+                if (line.startsWith("القسم رقم") || line.startsWith("درع الشبكة") || line == "الملخص التنفيذي")
+                    Text(line, style = MaterialTheme.typography.titleMedium)
+                else Text(line)
+            }
         }
     }
 }
