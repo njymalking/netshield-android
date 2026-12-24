@@ -12,10 +12,11 @@ object AndroidPartitionAnalyzer {
     fun inspect(image: File, sectorSize: Int = 512): List<Finding> {
         val gpt = GptImageInspector.inspect(image, sectorSize)
         return gpt.partitions.map { partition ->
-            require(partition.firstLba <= Long.MAX_VALUE / sectorSize)
+            if (partition.firstLba > Long.MAX_VALUE / sectorSize || partition.lastLba - partition.firstLba + 1 > Long.MAX_VALUE / sectorSize) {
+                return@map Finding(partition, -1, emptyList(), warnings = listOf("Partition byte geometry exceeds supported range"))
+            }
             val offset = partition.firstLba * sectorSize
             val sectors = partition.lastLba - partition.firstLba + 1
-            require(sectors <= Long.MAX_VALUE / sectorSize)
             val signatures = if (offset <= image.length())
                 AndroidImageProbe.inspect(image, offset, sectors * sectorSize) else emptyList()
             val warnings = mutableListOf<String>()
@@ -31,6 +32,8 @@ object AndroidPartitionAnalyzer {
                     if (it.copiesAgree == false) warnings.add("F2FS geometry copies disagree")
                 }
             } else null
+            if (ext?.exceedsImage == true) warnings.add("ext geometry exceeds captured partition bytes")
+            if (f2fs?.primary?.exceedsImage == true || f2fs?.secondary?.exceedsImage == true) warnings.add("F2FS geometry exceeds captured partition bytes")
             Finding(partition, offset, signatures, ext, f2fs, warnings)
         }
     }

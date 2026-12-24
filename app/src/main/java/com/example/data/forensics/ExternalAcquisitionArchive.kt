@@ -13,12 +13,32 @@ object ExternalAcquisitionArchive {
     private fun directory(root: File, id: String): File {
         require(UUID.fromString(id).toString() == id)
         val dir = File(root, id)
-        require(dir.canonicalFile.parentFile == root.canonicalFile)
+        require(dir.canonicalFile == File(root.canonicalFile, id))
         return dir
+    }
+    private fun member(dir: File, name: String): File {
+        val file = File(dir, name)
+        require(file.isFile && file.canonicalFile == File(dir.canonicalFile, name)) { "Invalid archive member" }
+        return file
+    }
+    private fun metadataBytes(dir: File): ByteArray {
+        val file = member(dir, "acquisition.json")
+        return file.inputStream().use {
+            val bytes = ByteArray(1024 * 1024 + 1)
+            var count = 0
+            while (count < bytes.size) {
+                val n = it.read(bytes, count, bytes.size - count)
+                if (n < 0) break
+                check(n > 0)
+                count += n
+            }
+            require(count <= 1024 * 1024) { "Metadata exceeds limit" }
+            bytes.copyOf(count)
+        }
     }
     fun record(root: File, id: String): Record {
         val dir = directory(root, id)
-        val metadata = JSONObject(File(dir, "acquisition.json").readText())
+        val metadata = JSONObject(metadataBytes(dir).toString(Charsets.UTF_8))
         val hash = metadata.getString("sha256")
         require(hash.matches(Regex("[0-9a-f]{64}")))
         val bytes = metadata.getLong("bytes")
@@ -45,18 +65,18 @@ object ExternalAcquisitionArchive {
     }
     fun verify(root: File, id: String): Record {
         val r = record(root, id)
-        require(digest(File(directory(root, id), "evidence.bin")) == (r.bytes to r.sha256)) { "Evidence integrity mismatch" }
+        require(digest(member(directory(root, id), "evidence.bin")) == (r.bytes to r.sha256)) { "Evidence integrity mismatch" }
         return r
     }
     fun export(root: File, id: String, output: OutputStream) {
         val r = verify(root, id)
         val dir = directory(root, id)
-        val metadata = File(dir, "acquisition.json").readBytes()
+        val metadata = metadataBytes(dir)
         val snapshot = JSONObject(metadata.toString(Charsets.UTF_8))
         require(snapshot.getString("sha256") == r.sha256 && snapshot.getLong("bytes") == r.bytes && snapshot.getString("originalName") == r.name) { "Metadata changed during export" }
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("evidence.bin"))
-            require(digest(File(dir, "evidence.bin"), zip) == (r.bytes to r.sha256)) { "Evidence changed during export" }
+            require(digest(member(dir, "evidence.bin"), zip) == (r.bytes to r.sha256)) { "Evidence changed during export" }
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("acquisition.json"))
             zip.write(metadata)
