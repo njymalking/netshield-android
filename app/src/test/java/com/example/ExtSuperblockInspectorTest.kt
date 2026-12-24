@@ -28,6 +28,8 @@ class ExtSuperblockInspectorTest {
         assertTrue(result.extents)
         assertTrue(result.exceedsImage)
         assertArrayEquals(raw, file.readBytes())
+        assertTrue(runCatching { ExtSuperblockInspector.inspect(file, 0, 2047) }.isFailure)
+        assertTrue(ExtSuperblockInspector.inspect(file, 0, 2048).exceedsImage)
         file.writeBytes(raw.copyOf(2047))
         assertTrue(runCatching { ExtSuperblockInspector.inspect(file) }.isFailure)
     }
