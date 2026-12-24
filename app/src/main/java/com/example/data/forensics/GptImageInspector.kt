@@ -11,7 +11,8 @@ object GptImageInspector {
     data class Header(val lba: Long, val alternateLba: Long, val firstUsable: Long,
         val lastUsable: Long, val entryLba: Long, val entryCount: Long, val entrySize: Long,
         val headerCrcValid: Boolean, val entriesCrcValid: Boolean?)
-    data class Result(val primary: Header?, val backup: Header?)
+    data class Partition(val index: Int, val firstLba: Long, val lastLba: Long, val name: String, val withinImage: Boolean)
+    data class Result(val primary: Header?, val backup: Header?, val partitions: List<Partition> = emptyList())
     fun inspect(image: File, sectorSize: Int = 512): Result {
         require(sectorSize == 512 || sectorSize == 4096)
         require(image.isFile)
@@ -52,7 +53,25 @@ object GptImageInspector {
             val primary = read(1)
             val backup = if (primary?.headerCrcValid == true) read(primary.alternateLba)
                 else if (f.length() % sectorSize == 0L && sectors > 2) read(sectors - 1) else null
-            Result(primary, backup)
+            val chosen = listOfNotNull(primary, backup).firstOrNull { it.headerCrcValid && it.entriesCrcValid == true }
+            val partitions = if (chosen == null) emptyList() else {
+                val data = ByteArray((chosen.entryCount * chosen.entrySize).toInt())
+                f.seek(chosen.entryLba * sectorSize)
+                f.readFully(data)
+                val b = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+                buildList {
+                    for (i in 0 until chosen.entryCount.toInt()) {
+                        val pos = i * chosen.entrySize.toInt()
+                        if ((0 until 16).all { data[pos + it] == 0.toByte() }) continue
+                        val first = b.getLong(pos + 32)
+                        val last = b.getLong(pos + 40)
+                        if (first < chosen.firstUsable || last < first || last > chosen.lastUsable) continue
+                        val name = String(data, pos + 56, 72, Charsets.UTF_16LE).substringBefore('\u0000')
+                        add(Partition(i + 1, first, last, name, last < sectors))
+                    }
+                }
+            }
+            Result(primary, backup, partitions)
         }
     }
 }
