@@ -22,15 +22,16 @@ object AuthorizedAdbAcquisition {
         val before = session.stat(request.requestedPath)
         require(before.serial == request.deviceSerial && before.canonicalPath == request.requestedPath &&
             before.bytes == context.expectedBytes)
+        var copied = false
+        try {
         val result = session.openRead(before).use {
             ExternalLogicalCopy.copy(context, it, destination,
-                { cancelled() || !session.isAuthorized() }, operation = ExternalAcquisitionPolicy.Operation.ADB_READ)
+                { cancelled() || !session.isAuthorized() }, operation = ExternalAcquisitionPolicy.Operation.ADB_READ).also { copied = true }
         }
-        try {
             check(!cancelled() && session.isAuthorized() && session.stat(request.requestedPath) == before)
             return result
         } catch (e: Throwable) {
-            if (!destination.delete()) e.addSuppressed(IllegalStateException("Unstable destination cleanup failed"))
+            if (copied && !destination.delete()) e.addSuppressed(IllegalStateException("Unstable destination cleanup failed"))
             throw e
         }
     }

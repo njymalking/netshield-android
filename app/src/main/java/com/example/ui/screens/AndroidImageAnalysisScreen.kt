@@ -45,12 +45,12 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                     withContext(Dispatchers.IO) {
                         val bytes = if (selectedFormat == "json") jsonSnapshot.toByteArray(Charsets.UTF_8)
                             else CustodyDocumentExporter.renderAnalysis(snapshot.lines(), selectedFormat)
-                        context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
-                        check(context.contentResolver.openInputStream(uri)!!.use { it.readBytes() }.contentEquals(bytes))
+                        VerifiedReportIO.write(bytes, { requireNotNull(context.contentResolver.openOutputStream(uri, "wt")) },
+                            { requireNotNull(context.contentResolver.openInputStream(uri)) })
                     }
                     verifiedUri = uri
                     status = "تم حفظ التقرير والتحقق من مطابقته"
-                } catch (e: Exception) { status = "تعذر حفظ التقرير: " + e.message }
+                } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "تعذر حفظ التقرير: " + e.message }
                 finally { busy = false }
             }
         }
@@ -99,12 +99,13 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 }
                             }
                             check(hash == verify.digest().joinToString("") { "%02x".format(it.toInt() and 255) })
+                            val analyzedAt = Instant.now().toString()
                             val gpt = GptImageInspector.inspect(temp, selectedSector)
                             val findings = AndroidPartitionAnalyzer.inspect(temp, selectedSector)
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
-                                appendLine("وقت التحليل UTC: " + Instant.now())
+                                appendLine("وقت التحليل UTC: " + analyzedAt)
                                 appendLine("الحجم: $count بايت")
                                 appendLine("SHA-256: $hash")
                                 appendLine("حجم القطاع: $selectedSector")
@@ -128,7 +129,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 appendLine("فحص أولي لنسخة محلية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
                             val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
-                                .put("analyzedAtUtc", Instant.now().toString())
+                                .put("analyzedAtUtc", analyzedAt)
                                 .put("imageBytes", count).put("imageSha256", hash).put("sectorSize", selectedSector)
                                 .put("warnings", JSONArray(gpt.warnings))
                                 .put("partitions", JSONArray(findings.map { f -> JSONObject()
@@ -136,8 +137,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("firstLba", f.partition.firstLba).put("lastLba", f.partition.lastLba)
                                     .put("byteOffset", f.byteOffset).put("withinImage", f.partition.withinImage)
                                     .put("signatures", JSONArray(f.signatures.map { it.filesystem }))
-                                    .put("extGeometry", f.ext?.toString() ?: JSONObject.NULL)
-                                    .put("f2fsGeometry", f.f2fs?.toString() ?: JSONObject.NULL)
+                                    .put("extGeometry", f.ext?.let { JSONObject().put("blockSize", it.blockSize).put("inodeSize", it.inodeSize).put("blocks", it.blocks).put("extents", it.extents).put("has64Bit", it.has64Bit).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL)
+                                    .put("f2fsGeometry", f.f2fs?.let { geometry -> JSONObject().put("copiesAgree", geometry.copiesAgree ?: JSONObject.NULL).put("primary", geometry.primary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL).put("secondary", geometry.secondary?.let { JSONObject().put("blockSize", it.blockSize).put("blocksPerSegment", it.blocksPerSegment).put("blockCount", it.blockCount).put("segmentCount", it.segmentCount).put("exceedsImage", it.exceedsImage) } ?: JSONObject.NULL) } ?: JSONObject.NULL)
                                     .put("warnings", JSONArray(f.warnings)) }))
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             rendered to structured.toString(2)
