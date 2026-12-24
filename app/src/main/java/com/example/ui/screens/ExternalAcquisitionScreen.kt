@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.hardware.usb.UsbManager
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -10,39 +12,166 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.data.forensics.ExternalUsbInventory
+import com.example.data.forensics.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import org.json.JSONObject
 
 @Composable
 fun ExternalAcquisitionScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val manager = remember(context) { context.getSystemService(Context.USB_SERVICE) as UsbManager }
+    val scope = rememberCoroutineScope()
     var devices by remember { mutableStateOf(emptyList<ExternalUsbInventory.Candidate>()) }
-    var scanned by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<ExternalUsbInventory.Candidate?>(null) }
+    var authorization by remember { mutableStateOf("") }
+    var initialState by remember { mutableStateOf("") }
+    var acknowledged by remember { mutableStateOf(false) }
+    var existingAccess by remember { mutableStateOf(false) }
+    var storages by remember { mutableStateOf(emptyList<Int>()) }
+    var storage by remember { mutableStateOf<Int?>(null) }
+    var parents by remember { mutableStateOf(listOf(-1)) }
+    var entries by remember { mutableStateOf(emptyList<ExternalMtpReader.Entry>()) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("") }
+    var progress by remember { mutableStateOf(0L) }
+    var expected by remember { mutableStateOf(0L) }
+    val cancelled = remember { AtomicBoolean(false) }
+    DisposableEffect(Unit) { onDispose { cancelled.set(true) } }
+    fun policy(source: ExternalUsbInventory.Candidate, bytes: Long?) =
+        ExternalAcquisitionPolicy.Context(authorization.trim(), source.deviceName,
+            initialState.isNotBlank(), true, context.filesDir.usableSpace, bytes, existingAccess, acknowledged)
+    fun runOperation(block: suspend () -> Unit) {
+        if (busy) return
+        busy = true; status = ""; cancelled.set(false); progress = 0; expected = 0
+        scope.launch {
+            try { block() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { status = e.message ?: "تعذر تنفيذ العملية" }
+            finally { busy = false }
+        }
+    }
+    fun refresh() {
+        devices = ExternalUsbInventory.scan(manager)
+        selected = null; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
+    }
+    fun listAt(id: Int, stack: List<Int>) {
+        val source = selected ?: return
+        val p = policy(source, null)
+        runOperation {
+            val result = withContext(Dispatchers.IO) {
+                val usb = requireNotNull(manager.deviceList[source.deviceName]) { "الجهاز غير متصل" }
+                require(usb.vendorId == source.vendorId && usb.productId == source.productId)
+                ExternalMtpSession.open(manager, usb, p).use { it.list(id, stack.last()) }
+            }
+            storage = id; parents = stack; entries = result
+            status = "عدد العناصر: ${result.size}"
+        }
+    }
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("الاستحواذ الجنائي الخارجي", style = MaterialTheme.typography.titleLarge)
-        Text("استخدم أجهزة اختبار مصرح بها فقط. الاتصال بجهاز حي قد يغير حالته؛ لا يوجد مانع كتابة عتادي.")
-        Button(onClick = {
-            error = ""
-            devices = emptyList()
-            runCatching { ExternalUsbInventory.scan(manager) }
-                .onSuccess { devices = it; scanned = true }
-                .onFailure { error = it.message ?: "تعذر اكتشاف الأجهزة" }
-        }) { Text("تحديث قائمة أجهزة USB") }
-        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-        if (scanned && devices.isEmpty() && error.isBlank()) Text("لا توجد أجهزة USB مكتشفة")
+        Text("أجهزة اختبار مصرح بها فقط. الاتصال بجهاز حي قد يغير حالته؛ لا يوجد مانع كتابة عتادي.")
+        Button(enabled = !busy, onClick = { runCatching { refresh() }.onFailure { status = it.message.orEmpty() } }) { Text("تحديث أجهزة USB") }
         devices.forEach { device ->
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.padding(12.dp)) {
                     Text(device.deviceName)
                     Text("VID: %04X | PID: %04X".format(device.vendorId, device.productId))
-                    Text("إذن USB: " + if (device.permissionGranted) "متاح" else "غير متاح")
-                    Text("MTP/PTP: " + if (device.possibleMtp) "واجهة محتملة" else "غير مكتشفة")
-                    Text("ADB: " + if (device.possibleAdb) "واجهة محتملة" else "غير مكتشفة")
-                    Text("Mass Storage: " + if (device.massStorage) "مكتشفة" else "غير مكتشفة")
+                    Text("MTP/PTP: ${device.possibleMtp} | ADB: ${device.possibleAdb} | USB: ${device.permissionGranted}")
+                    Button(enabled = !busy && device.possibleMtp, onClick = {
+                        selected = device; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
+                    }) { Text("اختيار الجهاز") }
                 }
             }
         }
-        Text("هذه الشاشة للاكتشاف فقط؛ لا تثبت هوية نظام التشغيل ولا تبدأ استخراج البيانات.")
+        val source = selected
+        if (source != null) {
+            Text("المصدر: ${source.deviceName}")
+            OutlinedTextField(authorization, { authorization = it }, enabled = !busy, label = { Text("مرجع التفويض") })
+            OutlinedTextField(initialState, { initialState = it }, enabled = !busy, label = { Text("حالة الجهاز قبل الاتصال") })
+            Row { Checkbox(acknowledged, { acknowledged = it }, enabled = !busy); Text("أقر بمخاطر تغير حالة المصدر") }
+            Row { Checkbox(existingAccess, { existingAccess = it }, enabled = !busy); Text("الوصول للملفات مصرح ومتاح مسبقاً") }
+            val ready = authorization.isNotBlank() && initialState.isNotBlank() && acknowledged && existingAccess
+            Button(enabled = ready && !busy, onClick = {
+                runCatching {
+                    val usb = requireNotNull(manager.deviceList[source.deviceName])
+                    require(usb.vendorId == source.vendorId && usb.productId == source.productId)
+                    val intent = Intent(context.packageName + ".EXTERNAL_USB_PERMISSION").setPackage(context.packageName)
+                    manager.requestPermission(usb, PendingIntent.getBroadcast(context, 831, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    status = "وافق على إذن USB ثم اضغط قراءة وحدات التخزين"
+                }.onFailure { status = it.message.orEmpty() }
+            }) { Text("طلب إذن USB") }
+            Button(enabled = ready && !busy, onClick = {
+                val p = policy(source, null)
+                runOperation {
+                    storages = withContext(Dispatchers.IO) {
+                        val usb = requireNotNull(manager.deviceList[source.deviceName])
+                        require(usb.vendorId == source.vendorId && usb.productId == source.productId)
+                        ExternalMtpSession.open(manager, usb, p).use { it.storageIds() }
+                    }
+                    entries = emptyList(); storage = null; parents = listOf(-1)
+                    status = "وحدات التخزين: ${storages.size}"
+                }
+            }) { Text("قراءة وحدات التخزين") }
+            storages.forEach { id -> Button(enabled = ready && !busy, onClick = { listAt(id, listOf(-1)) }) { Text("Storage %08X".format(id)) } }
+            val id = storage
+            if (id != null && parents.size > 1) Button(enabled = ready && !busy, onClick = { listAt(id, parents.dropLast(1)) }) { Text("المجلد السابق") }
+            entries.forEach { entry ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(8.dp)) {
+                        Text(entry.name)
+                        Text(if (entry.directory) "مجلد" else "${entry.bytes} bytes")
+                        Button(enabled = ready && !busy && (entry.directory || entry.bytes > 0), onClick = {
+                            if (entry.directory && id != null) listAt(id, parents + entry.handle)
+                            else {
+                                val p = policy(source, entry.bytes)
+                                val state = initialState
+                                runOperation {
+                                    expected = entry.bytes
+                                    val result = withContext(Dispatchers.IO) {
+                                        val usb = requireNotNull(manager.deviceList[source.deviceName])
+                                        require(usb.vendorId == source.vendorId && usb.productId == source.productId)
+                                        val dir = File(context.filesDir, "external-acquisitions/${UUID.randomUUID()}")
+                                        check(dir.mkdirs())
+                                        val target = File(dir, "evidence.bin")
+                                        try {
+                                            val start = java.time.Instant.now().toString()
+                                            val copy = ExternalMtpSession.open(manager, usb, p).use { session ->
+                                                session.copy(entry, p, target, { cancelled.get() }, { n -> progress = n })
+                                            }
+                                            val metadata = JSONObject().put("source", source.deviceName)
+                                                .put("vendorId", source.vendorId).put("productId", source.productId)
+                                                .put("authorization", p.authorizationReference).put("initialState", state)
+                                                .put("method", "MTP logical").put("originalName", entry.name)
+                                                .put("storageId", entry.storageId).put("objectHandle", entry.handle)
+                                                .put("bytes", copy.bytes).put("sha256", copy.sha256)
+                                                .put("startedUtc", start).put("completedUtc", java.time.Instant.now().toString())
+                                                .put("limitation", "Live source; no hardware write blocker; destination readback only")
+                                            File(dir, "acquisition.json").writeText(metadata.toString(2))
+                                            "تم التحقق: ${copy.bytes} bytes\nSHA-256: ${copy.sha256}\n${dir.name}"
+                                        } catch (e: Exception) {
+                                            dir.deleteRecursively()
+                                            throw e
+                                        }
+                                    }
+                                    status = result
+                                }
+                            }
+                        }) { Text(if (entry.directory) "فتح المجلد" else "استخراج نسخة متحقق منها") }
+                    }
+                }
+            }
+        }
+        if (busy) {
+            if (expected > 0) { LinearProgressIndicator(progress = { (progress.toDouble() / expected).toFloat().coerceIn(0f, 1f) }); Text("$progress / $expected bytes") }
+            else CircularProgressIndicator()
+            Button(onClick = { cancelled.set(true); status = "طلب الإلغاء؛ ينتظر انتهاء القراءة الحالية" }) { Text("إلغاء النسخ") }
+        }
+        if (status.isNotBlank()) Text(status)
+        Text("النسخ في مساحة التطبيق الخاصة. تسجيلها في القضايا لم يدمج بعد. لا يشمل الاستخراج الملفات المحذوفة.")
     }
 }
