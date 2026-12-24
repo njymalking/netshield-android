@@ -5,9 +5,9 @@ import java.nio.ByteOrder
 
 /** Bounded inspection of a bounded ext root directory. No mounting or recovery. */
 object ExtRootDirectoryInspector {
-    data class Entry(val inode: Long, val name: String, val type: Int, val path: String = name, val size: Long? = null, val sha256: String? = null, val warning: String? = null, val inodeAllocation: String = "UNKNOWN", val dataAllocation: String = "UNKNOWN", val mode: Int? = null, val links: Int? = null, val modifiedEpoch: Long? = null, val deletionEpoch: Long? = null)
+    data class Entry(val inode: Long, val name: String, val type: Int, val path: String = name, val size: Long? = null, val sha256: String? = null, val warning: String? = null, val inodeAllocation: String = "UNKNOWN", val dataAllocation: String = "UNKNOWN", val mode: Int? = null, val links: Int? = null, val modifiedEpoch: Long? = null, val deletionEpoch: Long? = null, val holeBlocks: Int = 0, val unwrittenBlocks: Int = 0)
     data class Result(val entries: List<Entry>, val limitation: String)
-    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }, capture: ((Entry, ByteArray) -> Unit)? = null): Result {
+    fun inspect(source: ImageReadSource, offset: Long, bytes: Long, recursive: Boolean = false, cancelled: () -> Boolean = { false }, captureFilter: (Entry) -> Boolean = { true }, capture: ((Entry, ByteArray) -> Unit)? = null): Result {
         val geometry = ExtSuperblockInspector.inspect(source, offset, bytes)
         val limit = minOf(bytes, source.length() - offset, if (geometry.blocks <= Long.MAX_VALUE / geometry.blockSize) geometry.blocks * geometry.blockSize else Long.MAX_VALUE)
         fun read(at: Long, size: Int): ByteBuffer {
@@ -43,16 +43,23 @@ object ExtRootDirectoryInspector {
             require(group >= 0 && firstData < geometry.blocks && group <= (geometry.blocks-1-firstData)/perBlockGroup)
             return read(descriptorStart + group*descriptorSize, descriptorSize)
         }
+        val bitmapCache = object : LinkedHashMap<Pair<Long,Boolean>,ByteArray>(32,0.75f,true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Pair<Long,Boolean>,ByteArray>?): Boolean = size > 32
+        }
         fun allocation(group: Long, index: Long, inodeBit: Boolean): ExtAllocationBitmap.State {
             if (dirty || (!inodeBit && bigalloc)) return ExtAllocationBitmap.State.UNKNOWN
             return try {
+                val key = group to inodeBit
+                bitmapCache[key]?.let { return ExtAllocationBitmap.bit(it,index) }
                 val d = descriptor(group)
                 val flag = if (inodeBit) 1 else 2
                 if (d.u16(18) and flag != 0) return ExtAllocationBitmap.State.UNKNOWN
                 val field = if (inodeBit) 4 else 0
                 val high = if (geometry.has64Bit) d.u32(field+32) else 0L
                 val bitmap = (high shl 32) or d.u32(field)
-                ExtAllocationBitmap.bit(read(blockOffset(bitmap),block.toInt()).array(),index)
+                val raw = read(blockOffset(bitmap),block.toInt()).array()
+                bitmapCache[key] = raw
+                ExtAllocationBitmap.bit(raw,index)
             } catch (e: java.util.concurrent.CancellationException) { throw e } catch (e: Exception) { ExtAllocationBitmap.State.UNKNOWN }
         }
         fun inodeAllocation(n: Long) = allocation((n-1)/perGroup,(n-1)%perGroup,true)
@@ -77,6 +84,7 @@ object ExtRootDirectoryInspector {
         }
         fun directory(i: ByteBuffer): List<Entry> {
             require(i.u16(0) and 0xf000 == 0x4000)
+            require(i.u32(32) and 0x10000804L == 0L) { "Unsupported directory flags" }
             require(i.u32(32) and 0x1000L == 0L) { "Indexed directory unsupported" }
             val size = i.u32(4)
             require(i.u32(108) == 0L && size % block == 0L)
@@ -89,7 +97,7 @@ object ExtRootDirectoryInspector {
         if (!recursive) return Result(root, "Unverified non-indexed root directory records")
         val result = mutableListOf<Entry>()
         val visited = mutableSetOf(2L)
-        var budget = 16L*1024*1024
+        var budget = 64L*1024*1024
         var truncated = false
         fun visit(entries: List<Entry>, parent: String, depth: Int) {
             for (entry in entries) {
@@ -113,17 +121,33 @@ object ExtRootDirectoryInspector {
                         require(depth < 4 && visited.add(entry.inode)) { "Directory depth or repeated inode limit" }
                         visit(directory(i),path,depth+1)
                     } else if (mode == 0x8000 && entry.type == 1) {
-                        require(size <= budget) { "Fingerprint budget exceeded" }
+                        require(size <= ExtRegularFileMap.MAX_BYTES && size <= budget) { "File size or fingerprint budget exceeded" }
                         budget -= size
                         val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        val content = if (capture != null) java.io.ByteArrayOutputStream(size.toInt()) else null
+                        val content = if (capture != null && captureFilter(result[slot])) java.io.ByteArrayOutputStream(size.toInt()) else null
                         var remaining = size
-                        val blocks = if (size > 0) mapped(i,size) else emptyList()
-                        val state = ExtAllocationBitmap.summarize(blocks.map { dataAllocation(it) })
-                        result[slot] = result[slot].copy(dataAllocation=state.name)
+                        val blocks = if (size > 0) {
+                            require(i.u32(32) and 0x80000L != 0L) { "Non-extent file unsupported" }
+                            ExtRegularFileMap.map(i,((size+block-1)/block).toInt(),geometry.blocks) { n ->
+                                if (capture != null) require(dataAllocation(n) == ExtAllocationBitmap.State.ALLOCATED) { "Extent node allocation unavailable" }
+                                read(blockOffset(n),block.toInt()).array()
+                            }
+                        } else emptyList()
+                        val physical = blocks.mapNotNull { it.physical }
+                        val state = ExtAllocationBitmap.summarize(physical.map { dataAllocation(it) })
+                        result[slot] = result[slot].copy(
+                            dataAllocation=if (size>0 && physical.isEmpty()) "NO_PHYSICAL_BLOCKS" else state.name,
+                            holeBlocks=blocks.count { it.physical==null },
+                            unwrittenBlocks=blocks.count { it.physical!=null && it.zero })
                         require(state != ExtAllocationBitmap.State.FREE) { "Mapped data includes free blocks; fingerprint withheld" }
+                        val zeros = ByteArray(block.toInt())
                         for (n in blocks) {
-                            val raw = read(blockOffset(n),block.toInt()).array()
+                            if (cancelled()) throw java.util.concurrent.CancellationException()
+                            n.physical?.let { physicalBlock ->
+                                val at = blockOffset(physicalBlock)
+                                require(at <= limit && block <= limit-at) { "File block outside capture" }
+                            }
+                            val raw = if (n.zero) zeros else read(blockOffset(requireNotNull(n.physical)),block.toInt()).array()
                             val count = minOf(remaining,block).toInt()
                             digest.update(raw,0,count)
                             content?.write(raw,0,count)
@@ -139,6 +163,6 @@ object ExtRootDirectoryInspector {
             }
         }
         visit(root,"",0)
-        return Result(result,"Preliminary records; allocation bitmap hints only (checksums unverified), no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per file, 16 MiB hash budget; journalRecoveryRequired=$dirty; truncated=$truncated")
+        return Result(result,"Preliminary records; allocation bitmap hints only (checksums unverified), no extraction or deleted recovery; limits: 512 entries, depth 4, 128 blocks per directory, 8 MiB per regular file, 64 MiB hash budget; journalRecoveryRequired=$dirty; truncated=$truncated")
     }
 }

@@ -148,7 +148,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     roots[f.partition.index]?.let { result ->
                                         result.onSuccess { root ->
                                             appendLine("سجلات الملفات والمجلدات الأولية: " + root.entries.size)
-                                            root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "") + " | inode allocation " + it.inodeAllocation + " | data allocation " + it.dataAllocation) }
+                                            root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "") + " | inode allocation " + it.inodeAllocation + " | data allocation " + it.dataAllocation + " | holes " + it.holeBlocks + " | unwritten " + it.unwrittenBlocks) }
                                             appendLine(root.limitation)
                                         }.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                     }
@@ -157,7 +157,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 }
                                 if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(source).joinToString())
                                 standalone?.onSuccess { root ->
-                                    root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "") + " | inode allocation " + it.inodeAllocation + " | data allocation " + it.dataAllocation) }
+                                    root.entries.forEach { appendLine("inode " + it.inode + " | " + it.path + " | type " + it.type + " | bytes " + (it.size ?: "?") + " | SHA-256 " + (it.sha256 ?: "—") + " | " + (it.warning ?: "") + " | inode allocation " + it.inodeAllocation + " | data allocation " + it.dataAllocation + " | holes " + it.holeBlocks + " | unwritten " + it.unwrittenBlocks) }
                                     appendLine(root.limitation)
                                 }?.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                 appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
@@ -176,10 +176,10 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("warnings", JSONArray(f.warnings)) }))
                                 .put("extRootDirectories", JSONArray(roots.map { (index, result) ->
                                     JSONObject().put("partitionIndex", index)
-                                        .put("entries", JSONArray(result.getOrNull()?.entries?.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) } ?: emptyList<JSONObject>()))
+                                        .put("entries", JSONArray(result.getOrNull()?.entries?.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("holeBlocks", it.holeBlocks).put("unwrittenBlocks", it.unwrittenBlocks).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) } ?: emptyList<JSONObject>()))
                                         .put("limitation", result.getOrNull()?.limitation ?: result.exceptionOrNull()?.message ?: "Unavailable")
                                 }))
-                                .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
+                                .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("holeBlocks", it.holeBlocks).put("unwrittenBlocks", it.unwrittenBlocks).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }
                             val available = findings.flatMap { f ->
@@ -234,7 +234,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
             verifiedUri?.let { uri -> Button(onClick = { onRegister(uri) }, enabled = !busy) { Text("تسجيل التقرير المتحقق منه كدليل مشتق") } }
             if (candidates.isNotEmpty()) {
                 Text("استخراج ملف مشتق", style = MaterialTheme.typography.titleMedium)
-                Text("الملفات المؤهلة: " + candidates.size + " — حتى 512 KiB للملف. خرائط التخصيص مؤشرات غير مثبتة ببصمات البيانات الوصفية.")
+                Text("الملفات المؤهلة: " + candidates.size + " — حتى 8 MiB للملف. خرائط التخصيص مؤشرات غير مثبتة ببصمات البيانات الوصفية.")
                 OutlinedTextField(value = query,onValueChange = { query = it },label = { Text("البحث في المسار") },enabled = !busy,modifier = Modifier.fillMaxWidth())
                 val matches = candidates.filter { it.entry.path.contains(query,ignoreCase = true) }
                 Text("النتائج: " + matches.size + " (عرض أول 50)")

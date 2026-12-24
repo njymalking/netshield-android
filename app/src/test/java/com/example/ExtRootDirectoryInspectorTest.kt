@@ -118,6 +118,28 @@ class ExtRootDirectoryInspectorTest {
         }
         assertArrayEquals(raw,file.readBytes())
     }
+    @Test fun sparseFileExtractionZeroFillsAndNeverReadsUnwrittenContents() {
+        val raw=fixture()
+        val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        b.putInt(2048,7); b.putInt(2052,7); raw[7168]=0x76
+        val i=3072+256
+        b.putShort(i,0x8000.toShort()); b.putInt(i+4,3072); b.putInt(i+32,0x80000)
+        b.putShort(i+40,0xf30a.toShort()); b.putShort(i+42,2); b.putShort(i+44,4)
+        b.putInt(i+52,1); b.putShort(i+56,1); b.putInt(i+60,6)
+        b.putInt(i+64,2); b.putShort(i+68,0x8001.toShort()); b.putInt(i+72,4)
+        raw.fill(65,6144,7168); raw.fill(90,4096,5120)
+        val expected=ByteArray(3072).apply { fill(65,1024,2048) }
+        val file=folder.newFile().apply { writeBytes(raw) }
+        val output=java.io.File(folder.root,"sparse.bin")
+        withImageFile(file) {
+            val entry=ExtRootDirectoryInspector.inspect(it,0,8192,true).entries.single()
+            assertEquals(1,entry.holeBlocks); assertEquals(1,entry.unwrittenBlocks)
+            assertEquals("ALLOCATED",entry.dataAllocation)
+            ExtVerifiedExtraction.extract(it,0,8192,ImageFingerprint.sha256(it).second,entry,output)
+            assertArrayEquals(expected,output.readBytes())
+        }
+        assertArrayEquals(raw,file.readBytes())
+    }
     @Test fun rejectsMalformedRecord() {
         val raw=fixture(); raw[5124]=0
         val file=folder.newFile().apply { writeBytes(raw) }
