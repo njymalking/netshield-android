@@ -6,20 +6,30 @@ import android.mtp.MtpDevice
 import java.io.Closeable
 
 /** Explicitly authorized session; never requests source-side configuration changes. */
-class ExternalMtpSession private constructor(private val device: MtpDevice) : Closeable {
+class ExternalMtpSession private constructor(private val device: MtpDevice, private val manager: UsbManager, private val source: UsbDevice) : Closeable {
     private var closed = false
+    private fun connected(): Boolean {
+        val current = manager.deviceList[source.deviceName] ?: return false
+        return current.deviceId == source.deviceId && current.vendorId == source.vendorId &&
+            current.productId == source.productId && manager.hasPermission(current)
+    }
+    private fun requireConnected() { check(connected()) { "USB source disconnected or permission lost" } }
     @Synchronized fun storageIds(): List<Int> {
         check(!closed)
+        requireConnected()
         return requireNotNull(device.storageIds) { "MTP storage unavailable" }.toList()
     }
     @Synchronized fun list(storageId: Int, parent: Int = -1): List<ExternalMtpReader.Entry> {
         check(!closed)
+        requireConnected()
         return ExternalMtpReader.list(device, storageId, parent)
     }
     @Synchronized fun copy(entry: ExternalMtpReader.Entry, context: ExternalAcquisitionPolicy.Context,
         destination: java.io.File, cancelled: () -> Boolean = { false }, progress: (Long) -> Unit = {}): ExternalLogicalCopy.Result {
         check(!closed)
-        return ExternalMtpReader.copy(device, entry, context, destination, cancelled, progress)
+        requireConnected()
+        require(context.sourceIdentifier == source.deviceName) { "Source identity mismatch" }
+        return ExternalMtpReader.copy(device, entry, context, destination, { cancelled() || !connected() }, progress)
     }
     @Synchronized override fun close() {
         if (!closed) { closed = true; device.close() }
@@ -39,7 +49,7 @@ class ExternalMtpSession private constructor(private val device: MtpDevice) : Cl
             val mtp = MtpDevice(source)
             try {
                 check(mtp.open(connection)) { "MTP session open failed" }
-                return ExternalMtpSession(mtp)
+                return ExternalMtpSession(mtp, manager, source)
             } catch (e: Throwable) {
                 try { mtp.close() } finally { connection.close() }
                 throw e
