@@ -160,7 +160,7 @@ fun ToolsHubScreen(
         }
 
         when (activeTab) {
-            ToolsSubTab.ANDROID_IMAGE -> AndroidImageAnalysisScreen(Modifier.fillMaxSize())
+            ToolsSubTab.ANDROID_IMAGE -> AndroidImageAnalysisScreen(Modifier.fillMaxSize(), onRegisterArchiveAsEvidence)
             ToolsSubTab.EXTERNAL -> ExternalAcquisitionScreen(Modifier.fillMaxSize(), onRegisterArchiveAsEvidence)
             ToolsSubTab.CASES -> {
                 CaseManagementScreen(
