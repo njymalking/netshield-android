@@ -113,7 +113,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("الاستحواذ الجنائي الخارجي", style = MaterialTheme.typography.titleLarge)
         Text("أجهزة اختبار مصرح بها فقط. الاتصال بجهاز حي قد يغير حالته؛ لا يوجد مانع كتابة عتادي.")
-        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. تحقق منها بأداة verify_acquisition.py ثم انقلها إلى تخزين المحقق واستورد الحزمة كدليل. الاتصال المباشر عبر ADB من هذا التطبيق غير متاح بعد.")
+        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. انقلها إلى تخزين المحقق ثم اختر وضع استيراد حزمة NetShield / ADB الأصلية من شاشة استيراد الأدلة للتحقق منها وحفظها دون تغيير. الاتصال المباشر عبر ADB من هذا التطبيق غير متاح بعد.")
         Button(enabled = !busy, onClick = { runCatching { refresh() }.onFailure { status = it.message.orEmpty() } }) { Text("تحديث أجهزة USB") }
         devices.forEach { device ->
             Card(Modifier.fillMaxWidth()) {

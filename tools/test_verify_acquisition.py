@@ -32,6 +32,22 @@ class ArchiveTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         verify(path)
 
+    def test_duplicate_keys_and_adb_source_digest(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "test.zip"
+            sha = hashlib.sha256(b"abc").hexdigest()
+            for metadata in [
+                ('{"bytes":3,"bytes":3,"sha256":"'+sha+'"}').encode(),
+                json.dumps({"bytes":3,"sha256":sha,"method":"ADB_USB_LOGICAL"}).encode()
+            ]:
+                manifest = f"{sha}  evidence.bin\n{hashlib.sha256(metadata).hexdigest()}  acquisition.json\n"
+                with zipfile.ZipFile(path,"w") as archive:
+                    archive.writestr("evidence.bin",b"abc")
+                    archive.writestr("acquisition.json",metadata)
+                    archive.writestr("SHA256SUMS.txt",manifest)
+                with self.assertRaises(ValueError):
+                    verify(path)
+
     def test_derived_source_reference(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "derived.zip"

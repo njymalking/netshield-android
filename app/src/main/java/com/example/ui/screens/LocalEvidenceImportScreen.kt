@@ -21,6 +21,8 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val root = File(context.filesDir, "external-acquisitions")
+    var bundleMode by remember { mutableStateOf(false) }
+    var trustedHash by remember { mutableStateOf("") }
     var auth by remember { mutableStateOf("") }
     var state by remember { mutableStateOf("") }
     var acknowledged by remember { mutableStateOf(false) }
@@ -37,6 +39,8 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
         if (uri != null && !busy && acknowledged && auth.isNotBlank() && state.isNotBlank()) {
             val authorization = auth
             val initial = state
+            val asBundle = bundleMode
+            val trusted = trustedHash.trim().lowercase().takeIf { it.isNotEmpty() }
             busy = true
             record = null
             verified = null
@@ -48,13 +52,14 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
                             (it.getString(0) ?: "document") to it.getLong(1)
                         } ?: error("Document metadata unavailable")
                         val job = coroutineContext[Job]
-                        LocalEvidenceImport.acquire(root, metadata.first, initial,
-                            ExternalAcquisitionPolicy.Context(authorization, uri.toString(), true, true,
-                                context.filesDir.usableSpace, metadata.second, true, true),
-                            { requireNotNull(context.contentResolver.openInputStream(uri)) }, { job?.isActive == false })
+                        val policy=ExternalAcquisitionPolicy.Context(authorization, uri.toString(), true, true,
+                            context.filesDir.usableSpace, metadata.second, true, true)
+                        val open={ requireNotNull(context.contentResolver.openInputStream(uri)) }
+                        if(asBundle) ExternalBundleImport.acquire(root,metadata.first,initial,policy,trusted,open) { job?.isActive==false }
+                        else LocalEvidenceImport.acquire(root,metadata.first,initial,policy,open) { job?.isActive==false }
                     }
                     refresh++
-                    status = "تم الاستيراد والتحقق"
+                    status = if(asBundle) "تم التحقق من محتوى الحزمة الأصلية وحفظها دون تغيير" else "تم الاستيراد والتحقق"
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) { status = "تعذر الاستيراد: " + e.message }
                 finally { busy = false }
@@ -118,7 +123,16 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
         OutlinedTextField(auth, { auth = it }, label = { Text("مرجع التفويض") }, enabled = !busy)
         OutlinedTextField(state, { state = it }, label = { Text("الحالة الأولية للمصدر") }, enabled = !busy)
         Row { Checkbox(acknowledged, { acknowledged = it }, enabled = !busy); Text("أقر بصلاحية القراءة ومخاطر تغير المصدر") }
-        Button(onClick = { pick.launch(arrayOf("*/*")) }, enabled = !busy && acknowledged && auth.isNotBlank() && state.isNotBlank()) { Text("اختيار ملف واستيراده") }
+        Row { Checkbox(bundleMode,{ bundleMode=it },enabled=!busy); Text("استيراد حزمة NetShield / ADB أصلية والتحقق من محتوياتها") }
+        if(bundleMode) {
+            Text("حزمة ZIP حتى 1 GiB. التحقق من الاتساق لا يثبت الأصالة. يمكن إدخال بصمة المحتوى المسجلة مستقلاً.")
+            OutlinedTextField(trustedHash,{ trustedHash=it.take(64) },enabled=!busy,label={ Text("SHA-256 للمحتوى (اختياري)") })
+        }
+        val hashValid=!bundleMode || trustedHash.isBlank() || trustedHash.trim().matches(Regex("[0-9a-fA-F]{64}"))
+        Button(onClick = { pick.launch(if(bundleMode) arrayOf("application/zip","application/octet-stream") else arrayOf("*/*")) },
+            enabled = !busy && acknowledged && auth.isNotBlank() && state.isNotBlank() && hashValid) {
+            Text(if(bundleMode) "اختيار حزمة والتحقق منها" else "اختيار ملف واستيراده")
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status)
         Text("الأدلة المحفوظة", style = MaterialTheme.typography.titleMedium)
@@ -144,9 +158,9 @@ fun LocalEvidenceImportScreen(modifier: Modifier = Modifier, onRegister: (Uri) -
         }
         record?.let {
             Text(it.name)
-            Text("SHA-256: " + it.sha256)
+            Text(if(it.originalBundle) "بصمة ZIP الأصلية SHA-256: " + it.sha256 else "SHA-256: " + it.sha256)
             Text("الحجم: " + it.bytes)
-            Button(onClick = { save.launch("netshield-" + it.id + ".zip") }, enabled = !busy) { Text("تصدير حزمة الدليل") }
+            Button(onClick = { save.launch("netshield-" + it.id + ".zip") }, enabled = !busy) { Text(if(it.originalBundle) "تصدير ZIP الأصلي دون تغيير" else "تصدير حزمة الدليل") }
         }
         verified?.let { uri -> Button(onClick = { onRegister(uri) }, enabled = !busy) { Text("تسجيل الحزمة كدليل") } }
     }

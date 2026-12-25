@@ -36,7 +36,19 @@ def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None, trusted_image_sha
             raise ValueError("Incomplete manifest")
         if hashlib.sha256(metadata).hexdigest() != expected["acquisition.json"]:
             raise ValueError("Metadata digest mismatch")
-        record = json.loads(metadata)
+        def unique_keys(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError("Duplicate metadata key")
+                result[key] = value
+            return result
+        record = json.loads(metadata, object_pairs_hook=unique_keys)
+        if not isinstance(record, dict):
+            raise ValueError("Metadata object required")
+        if record.get("method") == "ADB_USB_LOGICAL":
+            if record.get("sourceSha256Before") != record.get("sha256") or record.get("sourceSha256After") != record.get("sha256"):
+                raise ValueError("ADB source digest mismatch")
         if trusted_image_sha256 is not None:
             if record.get("method") not in ("EXT_IMAGE_DERIVED_FILE", "EXT_IMAGE_DELETED_CANDIDATE", "F2FS_IMAGE_DIRECT_CANDIDATE") or record.get("imageSha256") != trusted_image_sha256:
                 raise ValueError("Trusted source image digest mismatch")

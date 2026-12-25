@@ -9,7 +9,7 @@ import java.util.zip.ZipOutputStream
 import org.json.JSONObject
 
 object ExternalAcquisitionArchive {
-    data class Record(val id: String, val name: String, val bytes: Long, val sha256: String)
+    data class Record(val id: String, val name: String, val bytes: Long, val sha256: String, val originalBundle: Boolean = false)
     private fun directory(root: File, id: String): File {
         require(UUID.fromString(id).toString() == id)
         val dir = File(root, id)
@@ -43,7 +43,7 @@ object ExternalAcquisitionArchive {
         require(hash.matches(Regex("[0-9a-f]{64}")))
         val bytes = metadata.getLong("bytes")
         require(bytes > 0)
-        return Record(id, metadata.getString("originalName"), bytes, hash)
+        return Record(id, metadata.getString("originalName"), bytes, hash, metadata.optString("method")=="VERIFIED_EXTERNAL_BUNDLE")
     }
     fun list(root: File): List<Record> = root.listFiles().orEmpty().filter { it.isDirectory }
         .mapNotNull { runCatching { record(root, it.name) }.getOrNull() }.sortedBy { it.id }
@@ -67,6 +67,14 @@ object ExternalAcquisitionArchive {
     fun verify(root: File, id: String, cancelled: () -> Boolean = { false }): Record {
         val r = record(root, id)
         require(digest(member(directory(root, id), "evidence.bin"), cancelled = cancelled) == (r.bytes to r.sha256)) { "Evidence integrity mismatch" }
+        if(r.originalBundle) {
+            val dir=directory(root,id)
+            val m=JSONObject(metadataBytes(dir).toString(Charsets.UTF_8))
+            val trusted=if(m.isNull("trustedInnerSha256")) null else m.getString("trustedInnerSha256")
+            val inner=ExternalBundleVerifier.verify(member(dir,"evidence.bin"),trusted,cancelled)
+            require(inner.bytes==m.getLong("innerBytes") && inner.sha256==m.getString("innerSha256") &&
+                inner.metadataSha256==m.getString("innerMetadataSha256") && inner.method==m.getString("innerMethod")) { "Imported bundle receipt mismatch" }
+        }
         return r
     }
     fun export(root: File, id: String, output: OutputStream, cancelled: () -> Boolean = { false }) {
@@ -75,6 +83,10 @@ object ExternalAcquisitionArchive {
         val metadata = metadataBytes(dir)
         val snapshot = JSONObject(metadata.toString(Charsets.UTF_8))
         require(snapshot.getString("sha256") == r.sha256 && snapshot.getLong("bytes") == r.bytes && snapshot.getString("originalName") == r.name) { "Metadata changed during export" }
+        if(r.originalBundle) {
+            output.use { require(digest(member(dir,"evidence.bin"),it,cancelled)==(r.bytes to r.sha256)) { "Original ZIP changed during export" } }
+            return
+        }
         ZipOutputStream(output).use { zip ->
             zip.putNextEntry(ZipEntry("evidence.bin"))
             require(digest(member(dir, "evidence.bin"), zip, cancelled) == (r.bytes to r.sha256)) { "Evidence changed during export" }
