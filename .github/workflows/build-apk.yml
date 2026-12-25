@@ -134,8 +134,14 @@ jobs:
       - name: Prepare verified Robolectric runtime
         run: bash ci/prepare-robolectric.sh
 
-      - name: Ensure ext4 fixture tooling
-        run: command -v mke2fs || (sudo apt-get update && sudo apt-get install -y e2fsprogs)
+      - name: Ensure real ext4 and F2FS fixture tooling
+        run: |
+          if ! command -v mke2fs || ! command -v mkfs.f2fs; then
+            sudo apt-get update
+            sudo apt-get install -y e2fsprogs f2fs-tools
+          fi
+          command -v mke2fs
+          command -v mkfs.f2fs
 
       - name: Run unit tests
         run: bash ci/run-gradle.sh :app:testDebugUnitTest

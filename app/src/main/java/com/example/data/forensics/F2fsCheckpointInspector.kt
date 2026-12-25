@@ -62,7 +62,7 @@ object F2fsCheckpointInspector {
             val features=b.u32(2180)
             // Device array begins after encryption level and salt; nonempty first path
             // indicates an explicit device list, not supported by this reader.
-            require(raw.copyOfRange(2201,2265).all { it==0.toByte() }) { "Explicit device layout unsupported" }
+            require((0 until 8).all { d -> raw.copyOfRange(2201+d*68,2201+d*68+64).all { it==0.toByte() } }) { "Explicit device layout unsupported" }
             val checksumOffset=b.u32(32)
             val checksum=if(features and 0x800L==0L) "NOT_PRESENT" else {
                 require(checksumOffset==3068L && crc(raw,0,3068)==b.u32(3068)) { "Invalid superblock CRC" }
@@ -94,13 +94,23 @@ object F2fsCheckpointInspector {
                 val tail=header(start+total-1)
                 val version=h.getLong(0)
                 require(tail.getLong(0)==version) { "Checkpoint endpoint versions disagree" }
+                require((132..164 step 4).all { tail.u32(it)==h.u32(it) } &&
+                    tail.getLong(8)==h.getLong(8) && tail.getLong(16)==h.getLong(16)) { "Checkpoint endpoint metadata disagree" }
                 val users=h.getLong(8); val valid=h.getLong(16)
                 val free=h.u32(32); val nodes=h.u32(144); val inodes=h.u32(148)
                 require(users>0 && users<=g.mainSegments*512 && valid in 0..users &&
                     free<=g.mainSegments && inodes<=nodes && nodes<=valid) { "Invalid checkpoint counters" }
                 val sitBytes=h.u32(156); val natBytes=h.u32(160)
-                val maxBitmap=(1+g.checkpointPayload)*4096
-                require(sitBytes>0 && natBytes>0 && sitBytes+natBytes<=maxBitmap) { "Invalid version bitmap lengths" }
+                require(g.checkpointPayload in 0L..510L && sitBytes>0 && natBytes>0 &&
+                    sitBytes==(g.nat-g.sit)/16 && natBytes==(g.ssa-g.nat)/16) { "Invalid version bitmap lengths" }
+                val crcAt=h.u32(164)
+                val flags=h.u32(132)
+                if(flags and 0x400L==0L) {
+                    if(g.checkpointPayload==0L) require(sitBytes+natBytes<=crcAt-192)
+                    else require(natBytes<=crcAt-192 && sitBytes<=g.checkpointPayload*4096)
+                } else {
+                    require(crcAt==192L && sitBytes+natBytes<=(1+g.checkpointPayload)*4096-196)
+                }
                 Pack(index,start,"VALID_ENDPOINTS",java.lang.Long.toUnsignedString(version),total,h.u32(132),
                     users,valid,free,nodes,inodes,h.u32(152),sitBytes,natBytes) to version
             } catch(e: CancellationException) { throw e } catch(e: Exception) {

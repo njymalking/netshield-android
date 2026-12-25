@@ -142,7 +142,8 @@ class F2fsCheckpointInspectorTest {
     }
     @Test fun realF2fsImageWhenFormatterAvailable() {
         val tool=listOf("/usr/sbin/mkfs.f2fs","/sbin/mkfs.f2fs","/usr/bin/mkfs.f2fs").map { java.io.File(it) }.firstOrNull { it.canExecute() }
-        org.junit.Assume.assumeTrue("Optional local f2fs-tools formatter is not installed",tool!=null)
+        if(System.getenv("CI")=="true") assertNotNull("CI must install f2fs-tools",tool)
+        org.junit.Assume.assumeTrue("Local f2fs-tools formatter is not installed",tool!=null)
         val image=folder.newFile()
         RandomAccessFile(image,"rw").use { it.setLength(128L*1024*1024) }
         val process=ProcessBuilder(requireNotNull(tool).absolutePath,"-f",image.absolutePath).redirectErrorStream(true).start()
@@ -152,6 +153,14 @@ class F2fsCheckpointInspectorTest {
             val before=ImageFingerprint.sha256(source)
             val result=F2fsCheckpointInspector.inspect(source)
             assertNotNull(result.warnings.joinToString(),result.primary)
+            assertEquals(true,result.copiesAgree)
+            assertNotNull("No usable checkpoint: "+result.packs,result.selectedPack)
+            val tables=requireNotNull(result.tables)
+            assertEquals(tables.warning,"CHECKPOINT_JOURNAL_SAMPLE",tables.status)
+            val root=tables.nodes.single { it.nid==result.primary!!.rootInode }
+            assertTrue(root.footerMatches)
+            assertEquals(true,root.sitBit)
+            assertEquals(0x4000,requireNotNull(root.mode) and 0xf000)
             assertEquals(before,ImageFingerprint.sha256(source))
         }
     }
