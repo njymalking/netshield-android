@@ -11,7 +11,7 @@ import java.util.UUID
 import java.util.concurrent.CancellationException
 import org.json.JSONObject
 
-/** USB-only lab adapter. No root, push, installation, forwarding or raw-device commands. */
+/** USB-only lab adapter. No root, push, installation, forwarding or source writes. */
 object NativeAdbUsb {
     private const val MAX=512L*1024*1024
     private fun <T> session(manager:UsbManager,c:ExternalUsbInventory.Candidate,prepare:Boolean,
@@ -71,6 +71,48 @@ object NativeAdbUsb {
         session(manager,c,true,cancelled) { _,_ -> Unit }
     }
     private fun quote(s:String)="'"+s.replace("'","'\"'\"'")+"'"
+    internal fun listDirectory(manager:UsbManager,c:ExternalUsbInventory.Candidate,approvedRoot:String,path:String,
+                      authorization:String,state:String,acknowledged:Boolean,existingAccess:Boolean,
+                      cancelled:()->Boolean={false}):List<AdbReadScope.Entry> {
+        require(authorization.isNotBlank() && state.isNotBlank() && acknowledged && existingAccess)
+        require(AdbReadScope.directoryAllowed(approvedRoot,path))
+        require(path.toByteArray().size+approvedRoot.toByteArray().size<=2000)
+        return session(manager,c,false,cancelled) { adb,_ ->
+            val prefix="set -eu; r="+quote(approvedRoot)+"; p="+quote(path)+
+                "; [ \"\$(realpath \"\$r\")\" = \"\$r\" ]; [ \"\$(realpath \"\$p\")\" = \"\$p\" ]; [ -d \"\$r\" ] && [ -d \"\$p\" ]; "
+            fun list(directory:Boolean):List<AdbReadScope.Entry> {
+                val out=java.io.ByteArrayOutputStream()
+                adb.readCommand(prefix+"find \"\$p\" -mindepth 1 -maxdepth 1 -type "+(if(directory) "d" else "f")+" -print0",256L*1024) { raw,n -> out.write(raw,0,n) }
+                return AdbReadScope.parseListing(out.toByteArray(),approvedRoot,path,directory)
+            }
+            val entries=list(true)+list(false)
+            require(entries.size<=512 && entries.map { it.path }.distinct().size==entries.size)
+            entries.sortedWith(compareBy<AdbReadScope.Entry> { !it.directory }.thenBy { it.path })
+        }
+    }
+    private fun rawGeometry(adb:AdbUsbProtocol):AdbReadScope.RawGeometry {
+        val command="set -eu; p="+quote(AdbReadScope.RAW_ALIAS)+
+            "; q=\$(realpath \"\$p\"); [ -b \"\$q\" ] && [ -r \"\$q\" ]; printf '%s\\n' \"\$q\"; blockdev --getsize64 \"\$q\"; blockdev --getss \"\$q\"; blockdev --getro \"\$q\""
+        return AdbReadScope.geometry(adb.small(command))
+    }
+    internal fun probeRaw(manager:UsbManager,c:ExternalUsbInventory.Candidate,authorized:Boolean,
+                          cancelled:()->Boolean={false}):AdbReadScope.RawGeometry {
+        require(authorized)
+        return session(manager,c,false,cancelled) { adb,_ -> rawGeometry(adb) }
+    }
+    fun captureRaw(manager:UsbManager,c:ExternalUsbInventory.Candidate,root:File,requested:Long,
+                   authorization:String,state:String,confirmedLab:Boolean,existingAccess:Boolean,acknowledged:Boolean,
+                   cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}):ExternalAcquisitionArchive.Record {
+        require(confirmedLab && existingAccess && acknowledged && authorization.isNotBlank() && state.isNotBlank())
+        return session(manager,c,false,cancelled) { adb,serial ->
+            val geometry=rawGeometry(adb)
+            AdbRawRead.acquire(root,serial,authorization,state,geometry,requested,{rawGeometry(adb)},{ size,accept ->
+                val prefix="set -eu; p="+quote(AdbReadScope.RAW_ALIAS)+"; q="+quote(geometry.canonicalPath)+
+                    "; [ \"\$(realpath \"\$p\")\" = \"\$q\" ]; [ -b \"\$q\" ] && [ -r \"\$q\" ]; [ \"\$(blockdev --getro \"\$q\")\" = 1 ]; head -c "
+                adb.readCommand(prefix+size+" \"\$q\"",size,accept)
+            },cancelled,progress)
+        }
+    }
     fun acquire(manager:UsbManager,c:ExternalUsbInventory.Candidate,root:File,approvedRoot:String,path:String,
                 authorization:String,state:String,acknowledged:Boolean,existingAccess:Boolean,
                 cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}):ExternalAcquisitionArchive.Record {

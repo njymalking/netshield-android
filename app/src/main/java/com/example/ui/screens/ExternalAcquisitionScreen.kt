@@ -36,6 +36,11 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     var existingAccess by remember { mutableStateOf(false) }
     var adbRoot by remember { mutableStateOf("/storage/emulated/0/Documents") }
     var adbPath by remember { mutableStateOf("") }
+    var adbDirectory by remember { mutableStateOf("") }
+    var adbEntries by remember { mutableStateOf(emptyList<AdbReadScope.Entry>()) }
+    var rawConfirmed by remember { mutableStateOf(false) }
+    var rawSize by remember { mutableStateOf(64L*1024*1024) }
+    var rawInfo by remember { mutableStateOf<AdbReadScope.RawGeometry?>(null) }
     var labPreparation by remember { mutableStateOf(false) }
     var storages by remember { mutableStateOf(emptyList<Int>()) }
     var storage by remember { mutableStateOf<Int?>(null) }
@@ -98,6 +103,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     }
     fun refresh() {
         devices = ExternalUsbInventory.scan(manager)
+        adbEntries=emptyList(); adbDirectory=""; adbPath=""; rawInfo=null; rawConfirmed=false; existingAccess=false; acknowledged=false; initialState=""
         selected = null; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
     }
     fun listAt(id: Int, stack: List<Int>) {
@@ -116,7 +122,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("الاستحواذ الجنائي الخارجي", style = MaterialTheme.typography.titleLarge)
         Text("أجهزة اختبار مصرح بها فقط. الاتصال بجهاز حي قد يغير حالته؛ لا يوجد مانع كتابة عتادي.")
-        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. انقلها إلى تخزين المحقق ثم اختر وضع استيراد حزمة NetShield / ADB الأصلية من شاشة استيراد الأدلة للتحقق منها وحفظها دون تغيير. الاتصال المباشر المختبري عبر USB-OTG متاح للأجهزة ذات ADB المفوض مسبقاً؛ لا يشمل الذاكرة الخام.")
+        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. انقلها إلى تخزين المحقق ثم اختر وضع استيراد حزمة NetShield / ADB الأصلية من شاشة استيراد الأدلة للتحقق منها وحفظها دون تغيير. الاتصال المباشر المختبري عبر USB-OTG متاح للأجهزة ذات ADB المفوض مسبقاً؛ التصوير الخام المشروط متاح في قسم userdata المختبري عند توفر قراءة مسبقة ووضع قراءة فقط.")
         Button(enabled = !busy, onClick = { runCatching { refresh() }.onFailure { status = it.message.orEmpty() } }) { Text("تحديث أجهزة USB") }
         devices.forEach { device ->
             Card(Modifier.fillMaxWidth()) {
@@ -125,7 +131,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                     Text("VID: %04X | PID: %04X".format(device.vendorId, device.productId))
                     Text("MTP/PTP: ${device.possibleMtp} | ADB: ${device.possibleAdb} | USB: ${device.permissionGranted}")
                     Button(enabled = !busy && (device.possibleMtp || device.possibleAdb), onClick = {
-                        selected = device; labPreparation=false; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
+                        selected = device; labPreparation=false; adbEntries=emptyList(); adbDirectory=""; adbPath=""; rawInfo=null; rawConfirmed=false; existingAccess=false; acknowledged=false; initialState=""; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
                     }) { Text("اختيار الجهاز") }
                 }
             }
@@ -161,7 +167,29 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                         existingAccess=false; initialState=""
                     }
                 }) { Text("تهيئة مفتاح المختبر فقط") }
-                OutlinedTextField(adbRoot,{adbRoot=it.take(1024)},enabled=!busy,label={Text("المجلد المشترك المصرح")},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(adbRoot,{adbRoot=it.take(1024); adbDirectory=""; adbEntries=emptyList(); adbPath=""},enabled=!busy,label={Text("المجلد المشترك المصرح")},modifier=Modifier.fillMaxWidth())
+                fun browse(path:String) {
+                    val root=adbRoot.trim(); val auth=authorization.trim(); val state=initialState
+                    adbEntries=emptyList(); adbPath=""
+                    runOperation {
+                        val result=withContext(Dispatchers.IO) {
+                            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                            NativeAdbUsb.listDirectory(manager,source,root,path,auth,state,true,true) { cancelled.get() || job?.isActive==false }
+                        }
+                        adbDirectory=path; adbEntries=result
+                        status="عدد العناصر المسموح بعرضها: "+result.size
+                    }
+                }
+                Button(enabled=ready && !busy,onClick={browse(adbRoot.trim())}) { Text("استعراض المجلد المصرح") }
+                if(adbDirectory.isNotBlank()) {
+                    Text(adbDirectory)
+                    if(adbDirectory!=adbRoot.trim()) OutlinedButton(enabled=ready && !busy,onClick={browse(adbDirectory.substringBeforeLast('/'))}) { Text("المجلد السابق") }
+                    adbEntries.forEach { entry ->
+                        OutlinedButton(enabled=ready && !busy,onClick={ if(entry.directory) browse(entry.path) else adbPath=entry.path },modifier=Modifier.fillMaxWidth()) {
+                            Text((if(entry.directory) "مجلد: " else "ملف: ")+entry.path.substringAfterLast('/'))
+                        }
+                    }
+                }
                 OutlinedTextField(adbPath,{adbPath=it.take(1024)},enabled=!busy,label={Text("المسار الكامل للملف")},modifier=Modifier.fillMaxWidth())
                 Button(enabled=ready && !busy && adbPath.isNotBlank(),onClick={
                     val auth=authorization.trim(); val state=initialState; val r=adbRoot.trim(); val p=adbPath.trim()
@@ -174,6 +202,39 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                         status="تم حفظ الملف عبر ADB والتحقق: "+record.sha256
                     }
                 }) { Text("قراءة الملف عبر ADB والتحقق منه") }
+                HorizontalDivider()
+                Text("تصوير userdata الخام — مختبري مشروط",style=MaterialTheme.typography.titleMedium)
+                Text("لا يرفع التطبيق الصلاحيات ولا يغير وضع القسم. يتطلب وصولاً مصرحاً مسبقاً وقسم بيانات يبلغ النظام أنه للقراءة فقط. قد تكون البيانات مشفرة.")
+                Row { Checkbox(rawConfirmed,{rawConfirmed=it; rawInfo=null},enabled=!busy); Text("أؤكد أن قسم userdata المختبري مصرح بفحصه بالكامل") }
+                Button(enabled=ready && rawConfirmed && !busy,onClick={
+                    rawInfo=null
+                    runOperation {
+                        rawInfo=withContext(Dispatchers.IO) { NativeAdbUsb.probeRaw(manager,source,true) { cancelled.get() } }
+                        status=if(rawInfo?.readOnly==true) "تمت قراءة هندسة القسم؛ ستُعاد جميع الفحوص قبل التصوير" else "القسم لا يبلغ عن وضع القراءة فقط؛ التصوير مرفوض"
+                    }
+                }) { Text("فحص إمكانية القراءة الخام") }
+                rawInfo?.let { g ->
+                    Text(g.canonicalPath+" | "+g.bytes+" B | sector "+g.sectorBytes+" B")
+                    Text(if(g.readOnly) "قراءة فقط حسب النظام (ليس مانع كتابة عتادياً)" else "غير مؤهل للتصوير")
+                    listOf(64L,256L,512L,0L).forEach { mib ->
+                        val bytes=mib*1024*1024
+                        val valid=runCatching { AdbReadScope.plan(g,bytes) }.isSuccess
+                        Row { RadioButton(selected=rawSize==bytes,enabled=valid && !busy,onClick={rawSize=bytes})
+                            Text(if(mib==0L) "القسم كاملاً (حتى 512 MiB)" else "أول "+mib+" MiB من القسم") }
+                    }
+                    Button(enabled=ready && rawConfirmed && !busy && runCatching { AdbReadScope.plan(g,rawSize) }.isSuccess,onClick={
+                        val auth=authorization.trim(); val state=initialState; val size=rawSize
+                        rawConfirmed=false; rawInfo=null
+                        runOperation {
+                            val record=withContext(Dispatchers.IO) {
+                                val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                                NativeAdbUsb.captureRaw(manager,source,archiveRoot,size,auth,state,true,true,true,{cancelled.get() || job?.isActive==false}) { n,total -> progress=n; expected=total }
+                            }
+                            saved=withContext(Dispatchers.IO) { ExternalAcquisitionArchive.list(archiveRoot) }
+                            status="تم حفظ صورة القسم أو النطاق ومطابقة القراءتين: "+record.sha256
+                        }
+                    }) { Text("تصوير النطاق والتحقق بقراءتين") }
+                }
             }
             Button(enabled = source.possibleMtp && ready && !busy, onClick = {
                 val p = policy(source, null)
