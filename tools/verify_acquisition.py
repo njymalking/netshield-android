@@ -49,6 +49,20 @@ def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None, trusted_image_sha
         if record.get("method") == "ADB_USB_LOGICAL":
             if record.get("sourceSha256Before") != record.get("sha256") or record.get("sourceSha256After") != record.get("sha256"):
                 raise ValueError("ADB source digest mismatch")
+        if record.get("method") == "ADB_USB_RAW_CONDITIONAL":
+            sector, capacity, length = (record.get(k) for k in ("sectorBytes", "sourceCapacityBytes", "bytes"))
+            if (type(sector) is not int or sector not in (512,4096)
+                    or type(capacity) is not int or type(length) is not int
+                    or not 0 < length <= min(capacity,512*1024**2)
+                    or capacity % sector or length % sector
+                    or type(record.get("startLba")) is not int or record["startLba"] != 0
+                    or type(record.get("capturedBlocks")) is not int or record["capturedBlocks"] != length//sector
+                    or record.get("sourceReportedReadOnly") is not True
+                    or record.get("partitionAlias") != "/dev/block/by-name/userdata"
+                    or record.get("captureScope") != ("FULL_PARTITION" if length==capacity else "PREFIX")
+                    or record.get("sourceSha256First") != record.get("sha256")
+                    or record.get("sourceSha256Second") != record.get("sha256")):
+                raise ValueError("Raw acquisition scope or digest mismatch")
         if trusted_image_sha256 is not None:
             if record.get("method") not in ("EXT_IMAGE_DERIVED_FILE", "EXT_IMAGE_DELETED_CANDIDATE", "F2FS_IMAGE_DIRECT_CANDIDATE") or record.get("imageSha256") != trusted_image_sha256:
                 raise ValueError("Trusted source image digest mismatch")

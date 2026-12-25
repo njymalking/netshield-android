@@ -228,7 +228,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                         runOperation {
                             val record=withContext(Dispatchers.IO) {
                                 val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
-                                NativeAdbUsb.captureRaw(manager,source,archiveRoot,size,auth,state,true,true,true,{cancelled.get() || job?.isActive==false}) { n,total -> progress=n; expected=total }
+                                NativeAdbUsb.captureRaw(manager,source,archiveRoot,size,g,auth,state,true,true,true,{cancelled.get() || job?.isActive==false}) { n,total -> progress=n; expected=total }
                             }
                             saved=withContext(Dispatchers.IO) { ExternalAcquisitionArchive.list(archiveRoot) }
                             status="تم حفظ صورة القسم أو النطاق ومطابقة القراءتين: "+record.sha256

@@ -100,12 +100,13 @@ object NativeAdbUsb {
         require(authorized)
         return session(manager,c,false,cancelled) { adb,_ -> rawGeometry(adb) }
     }
-    fun captureRaw(manager:UsbManager,c:ExternalUsbInventory.Candidate,root:File,requested:Long,
+    internal fun captureRaw(manager:UsbManager,c:ExternalUsbInventory.Candidate,root:File,requested:Long,expectedGeometry:AdbReadScope.RawGeometry,
                    authorization:String,state:String,confirmedLab:Boolean,existingAccess:Boolean,acknowledged:Boolean,
                    cancelled:()->Boolean={false},progress:(Long,Long)->Unit={_,_->}):ExternalAcquisitionArchive.Record {
         require(confirmedLab && existingAccess && acknowledged && authorization.isNotBlank() && state.isNotBlank())
         return session(manager,c,false,cancelled) { adb,serial ->
             val geometry=rawGeometry(adb)
+            require(geometry==expectedGeometry) { "Raw source geometry changed; probe and approve again" }
             AdbRawRead.acquire(root,serial,authorization,state,geometry,requested,{rawGeometry(adb)},{ size,accept ->
                 val prefix="set -eu; p="+quote(AdbReadScope.RAW_ALIAS)+"; q="+quote(geometry.canonicalPath)+
                     "; [ \"\$(realpath \"\$p\")\" = \"\$q\" ]; [ -b \"\$q\" ] && [ -r \"\$q\" ]; [ \"\$(blockdev --getro \"\$q\")\" = 1 ]; head -c "

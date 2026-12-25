@@ -118,6 +118,16 @@ object ExternalBundleVerifier {
                     "ADB source digest mismatch"
                 }
             }
+            if(method=="ADB_USB_RAW_CONDITIONAL") {
+                val sector=obj.getInt("sectorBytes")
+                val capacity=obj.getLong("sourceCapacityBytes")
+                require(sector in setOf(512,4096) && capacity>=size && capacity%sector==0L && size%sector==0L)
+                require(obj.getLong("startLba")==0L && obj.getLong("capturedBlocks")==size/sector &&
+                    obj.get("sourceReportedReadOnly")==true && obj.getString("partitionAlias")==AdbReadScope.RAW_ALIAS)
+                require(obj.getString("captureScope")==if(size==capacity) "FULL_PARTITION" else "PREFIX")
+                require(size<=AdbReadScope.MAX_RAW && obj.optString("sourceSha256First")==declared &&
+                    obj.optString("sourceSha256Second")==declared) { "Raw acquisition scope or digest mismatch" }
+            }
             val digest=MessageDigest.getInstance("SHA-256")
             require(consume("evidence.bin",size) { raw,n -> digest.update(raw,0,n) }==size)
             val actual=digest.digest().hex()

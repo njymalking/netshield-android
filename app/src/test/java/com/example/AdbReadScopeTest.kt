@@ -36,6 +36,14 @@ class AdbReadScopeTest {
         },{false},{_,_->})
         assertArrayEquals(data,File(root,record.id+"/evidence.bin").readBytes())
         assertEquals(record,ExternalAcquisitionArchive.verify(root,record.id))
+        val zip=folder.newFile()
+        zip.outputStream().use { ExternalAcquisitionArchive.export(root,record.id,it) }
+        assertEquals(record.sha256,ExternalBundleVerifier.verify(zip).sha256)
+        val meta=File(root,record.id+"/acquisition.json")
+        val obj=org.json.JSONObject(meta.readText()).put("captureScope","FULL_PARTITION")
+        meta.writeText(obj.toString())
+        zip.outputStream().use { ExternalAcquisitionArchive.export(root,record.id,it) }
+        assertTrue(runCatching { ExternalBundleVerifier.verify(zip) }.isFailure)
         val failed=folder.newFolder(); var iteration=0
         assertTrue(runCatching { AdbRawRead.acquire(failed,"LAB","LAB-1","recorded",g,512,{g},{ n,accept ->
             val value=(++iteration).toByte(); accept(ByteArray(512){value},512); n
