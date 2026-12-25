@@ -174,9 +174,12 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                         .put("status",t.status).put("natEntriesScanned",t.natEntriesScanned)
                                         .put("sitEntriesScanned",t.sitEntriesScanned).put("nonzeroNatEntries",t.nonzeroNatEntries)
                                         .put("invalidNatEntries",t.invalidNatEntries).put("sitCountMismatches",t.sitCountMismatches)
-                                        .put("warning",t.warning).put("nodes",JSONArray(t.nodes.map { n -> JSONObject()
+                                        .put("warning",t.warning).put("journalFormat",t.journalFormat)
+                                        .put("natJournalEntries",t.natJournalEntries).put("sitJournalEntries",t.sitJournalEntries)
+                                        .put("nodes",JSONArray(t.nodes.map { n -> JSONObject()
                                             .put("nid",n.nid).put("ino",n.ino).put("block",n.block).put("version",n.version)
                                             .put("footerMatches",n.footerMatches).put("sitBit",n.sitBit ?: JSONObject.NULL)
+                                            .put("natSource",n.natSource).put("sitSource",n.sitSource)
                                             .put("mode",n.mode ?: JSONObject.NULL).put("bytes",n.size ?: JSONObject.NULL)
                                             .put("links",n.links ?: JSONObject.NULL) })) } ?: JSONObject.NULL)
                                     .put("packs",JSONArray(result.packs.map { p ->
@@ -195,7 +198,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 appendLine("Selected checkpoint: "+(r.selectedPack ?: "—"))
                                 r.packs.forEach { appendLine(it.toString()) }
                                 r.tables?.let { t ->
-                                    appendLine("F2FS — عينة الجداول الأساسية: "+t.status)
+                                    appendLine("F2FS — عينة جداول نقطة التحقق: "+t.status)
+                                    appendLine("Journal: "+t.journalFormat+" | NAT: "+t.natJournalEntries+" | SIT: "+t.sitJournalEntries)
                                     appendLine("NAT: "+t.natEntriesScanned+" | nonzero: "+t.nonzeroNatEntries+" | invalid: "+t.invalidNatEntries)
                                     appendLine("SIT: "+t.sitEntriesScanned+" | mismatches: "+t.sitCountMismatches)
                                     t.nodes.forEach { appendLine(it.toString()) }

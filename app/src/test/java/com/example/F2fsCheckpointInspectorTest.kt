@@ -76,6 +76,58 @@ class F2fsCheckpointInspectorTest {
             assertEquals("UNAVAILABLE_OR_INVALID",result.packs.last().status)
         }
     }
+    @Test fun compactJournalOverridesBaseAndRejectsCorruptJournal() {
+        val file=fixture()
+        RandomAccessFile(file,"rw").use { f ->
+            val cp=ByteArray(4096)
+            f.seek(1024L*4096); f.readFully(cp)
+            val h=ByteBuffer.wrap(cp).order(ByteOrder.LITTLE_ENDIAN)
+            h.putInt(132,4)
+            h.putInt(4092,F2fsCheckpointInspector.checkpointCrc(cp,4092).toInt())
+            f.seek(1024L*4096); f.write(cp); f.seek(1027L*4096); f.write(cp)
+            val journal=ByteArray(4096); val j=ByteBuffer.wrap(journal).order(ByteOrder.LITTLE_ENDIAN)
+            j.putShort(0,2)
+            j.putInt(2,3); journal[6]=7; j.putInt(7,3); j.putInt(11,4097)
+            j.putInt(15,4) // journal invalidates stale base NAT entry
+            j.putShort(507,1); j.putInt(509,0); j.putShort(513,1); journal[515]=0x40
+            f.seek(1025L*4096); f.write(journal)
+            val node=ByteArray(4096); val n=ByteBuffer.wrap(node).order(ByteOrder.LITTLE_ENDIAN)
+            n.putShort(0,0x4000); n.putInt(12,2); n.putLong(16,4096)
+            n.putInt(4072,3); n.putInt(4076,3)
+            f.seek(4097L*4096); f.write(node)
+        }
+        withImageFile(file) {
+            val before=ImageFingerprint.sha256(it)
+            val table=requireNotNull(F2fsCheckpointInspector.inspect(it).tables)
+            assertEquals("CHECKPOINT_JOURNAL_SAMPLE",table.status)
+            assertEquals("COMPACT",table.journalFormat)
+            assertEquals(2,table.natJournalEntries); assertEquals(1,table.sitJournalEntries)
+            assertEquals(0,table.invalidNatEntries)
+            val node=table.nodes.single()
+            assertEquals(4097L,node.block); assertEquals(7,node.version)
+            assertEquals("JOURNAL",node.natSource); assertEquals("JOURNAL",node.sitSource)
+            assertEquals(true,node.sitBit); assertTrue(node.footerMatches)
+            assertEquals(before,ImageFingerprint.sha256(it))
+        }
+        RandomAccessFile(file,"rw").use { f -> f.seek(1025L*4096); f.write(39) }
+        withImageFile(file) {
+            val table=requireNotNull(F2fsCheckpointInspector.inspect(it).tables)
+            assertEquals("BASE_TABLE_SAMPLE",table.status)
+            assertEquals("UNAVAILABLE",table.journalFormat)
+            assertEquals(4096L,table.nodes.single().block)
+        }
+    }
+    @Test fun normalSummaryAndDuplicateJournalRejection() {
+        val cp=ByteArray(4096); val h=ByteBuffer.wrap(cp).order(ByteOrder.LITTLE_ENDIAN)
+        h.putInt(132,1); h.putInt(136,8); h.putInt(140,1)
+        val hot=ByteArray(4096); val cold=ByteArray(4096)
+        val n=ByteBuffer.wrap(hot).order(ByteOrder.LITTLE_ENDIAN)
+        n.putShort(3584,1); n.putInt(3586,3); n.putInt(3591,3); n.putInt(3595,4096)
+        val result=F2fsSummaryJournal.read(cp,100,8) { if(it==1L) hot else cold }
+        assertEquals("NORMAL",result.format); assertEquals(4096L,result.nat.getValue(3).block)
+        n.putShort(3584,2); n.putInt(3599,3)
+        assertTrue(runCatching { F2fsSummaryJournal.read(cp,100,8) { if(it==1L) hot else cold } }.isFailure)
+    }
     @Test fun rejectsDisagreementAndHonorsCaptureBounds() {
         val file=fixture()
         RandomAccessFile(file,"rw").use { f -> f.seek(5120+108L); f.write(1) }
