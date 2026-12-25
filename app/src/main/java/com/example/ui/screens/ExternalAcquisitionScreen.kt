@@ -34,6 +34,9 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     var initialState by remember { mutableStateOf("") }
     var acknowledged by remember { mutableStateOf(false) }
     var existingAccess by remember { mutableStateOf(false) }
+    var adbRoot by remember { mutableStateOf("/storage/emulated/0/Documents") }
+    var adbPath by remember { mutableStateOf("") }
+    var labPreparation by remember { mutableStateOf(false) }
     var storages by remember { mutableStateOf(emptyList<Int>()) }
     var storage by remember { mutableStateOf<Int?>(null) }
     var parents by remember { mutableStateOf(listOf(-1)) }
@@ -113,7 +116,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("الاستحواذ الجنائي الخارجي", style = MaterialTheme.typography.titleLarge)
         Text("أجهزة اختبار مصرح بها فقط. الاتصال بجهاز حي قد يغير حالته؛ لا يوجد مانع كتابة عتادي.")
-        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. انقلها إلى تخزين المحقق ثم اختر وضع استيراد حزمة NetShield / ADB الأصلية من شاشة استيراد الأدلة للتحقق منها وحفظها دون تغيير. الاتصال المباشر عبر ADB من هذا التطبيق غير متاح بعد.")
+        Text("ADB: أداة الحاسوب الرسمية المرافقة tools/acquire_adb.py تنشئ حزمة ZIP من ملف مشترك مصرح به. انقلها إلى تخزين المحقق ثم اختر وضع استيراد حزمة NetShield / ADB الأصلية من شاشة استيراد الأدلة للتحقق منها وحفظها دون تغيير. الاتصال المباشر المختبري عبر USB-OTG متاح للأجهزة ذات ADB المفوض مسبقاً؛ لا يشمل الذاكرة الخام.")
         Button(enabled = !busy, onClick = { runCatching { refresh() }.onFailure { status = it.message.orEmpty() } }) { Text("تحديث أجهزة USB") }
         devices.forEach { device ->
             Card(Modifier.fillMaxWidth()) {
@@ -121,8 +124,8 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                     Text(device.deviceName)
                     Text("VID: %04X | PID: %04X".format(device.vendorId, device.productId))
                     Text("MTP/PTP: ${device.possibleMtp} | ADB: ${device.possibleAdb} | USB: ${device.permissionGranted}")
-                    Button(enabled = !busy && device.possibleMtp, onClick = {
-                        selected = device; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
+                    Button(enabled = !busy && (device.possibleMtp || device.possibleAdb), onClick = {
+                        selected = device; labPreparation=false; storages = emptyList(); storage = null; entries = emptyList(); parents = listOf(-1)
                     }) { Text("اختيار الجهاز") }
                 }
             }
@@ -144,7 +147,34 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                     status = "وافق على إذن USB ثم اضغط قراءة وحدات التخزين"
                 }.onFailure { status = it.message.orEmpty() }
             }) { Text("طلب إذن USB") }
-            Button(enabled = ready && !busy, onClick = {
+            if(source.possibleAdb) {
+                Text("ADB مباشر — مختبر تجريبي",style=MaterialTheme.typography.titleMedium)
+                Text("تهيئة المفتاح مرحلة منفصلة لجهاز الاختبار فقط وقد تغير تفويضاته. لا تهيئ جهاز دليل فعلي.")
+                Row { Checkbox(labPreparation,{labPreparation=it},enabled=!busy); Text("أوافق على إعداد مفتاح ADB في جهاز مختبري قبل جمع الأدلة") }
+                Button(enabled=labPreparation && !busy,onClick={
+                    labPreparation=false
+                    runOperation {
+                        status="وافق على مفتاح ADB على الجهاز المختبري إن ظهر طلب المصادقة"
+                        withContext(Dispatchers.IO) { NativeAdbUsb.prepareLab(manager,source,true) { cancelled.get() } }
+                        status="تم الاتصال المختبري؛ لم تُقرأ ملفات. سجل حالة المصدر الجديدة قبل الاكتساب."
+                        existingAccess=false; initialState=""
+                    }
+                }) { Text("تهيئة مفتاح المختبر فقط") }
+                OutlinedTextField(adbRoot,{adbRoot=it.take(1024)},enabled=!busy,label={Text("المجلد المشترك المصرح")},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(adbPath,{adbPath=it.take(1024)},enabled=!busy,label={Text("المسار الكامل للملف")},modifier=Modifier.fillMaxWidth())
+                Button(enabled=ready && !busy && adbPath.isNotBlank(),onClick={
+                    val auth=authorization.trim(); val state=initialState; val r=adbRoot.trim(); val p=adbPath.trim()
+                    runOperation {
+                        val record=withContext(Dispatchers.IO) {
+                            val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                            NativeAdbUsb.acquire(manager,source,archiveRoot,r,p,auth,state,true,true,{cancelled.get() || job?.isActive==false}) { n,total -> progress=n; expected=total }
+                        }
+                        saved=withContext(Dispatchers.IO) { ExternalAcquisitionArchive.list(archiveRoot) }
+                        status="تم حفظ الملف عبر ADB والتحقق: "+record.sha256
+                    }
+                }) { Text("قراءة الملف عبر ADB والتحقق منه") }
+            }
+            Button(enabled = source.possibleMtp && ready && !busy, onClick = {
                 val p = policy(source, null)
                 runOperation {
                     storages = withContext(Dispatchers.IO) {
