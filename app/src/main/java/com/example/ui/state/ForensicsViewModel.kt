@@ -50,6 +50,8 @@ import com.example.data.local.EvidenceType
 import com.example.data.local.NetShieldDatabase
 import com.example.data.local.SafEvidenceInspection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -750,7 +752,13 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
             val res = withContext(Dispatchers.IO) {
                 ZipEvidenceInspector.extractEntryBytesUri(ctx, Uri.parse(uriStr), entry.rawName).map { (bytes, note) ->
                     val statusNote = when (entry.integrity) {
-                        com.example.data.forensics.ZipEntryIntegrity.VERIFIED -> "$note (بصمة SHA-256 مطابقة لـ manifest.json)"
+                        com.example.data.forensics.ZipEntryIntegrity.VERIFIED -> {
+                            val hash = java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+                                .joinToString("") { "%02x".format(it) }
+                            if (bytes.size.toLong() == entry.sizeBytes && hash.equals(entry.manifestSha256, true))
+                                "$note (بصمة المحتوى المستخرج مطابقة للسجل)"
+                            else "$note — لم يثبت تطابق المحتوى المستخرج بالكامل مع السجل."
+                        }
                         com.example.data.forensics.ZipEntryIntegrity.MISMATCH -> "تحذير: بصمة SHA-256 لا تطابق manifest.json! $note"
                         com.example.data.forensics.ZipEntryIntegrity.UNLISTED -> "ملف غير مدرج في manifest.json — $note"
                         com.example.data.forensics.ZipEntryIntegrity.NO_MANIFEST -> note
@@ -857,9 +865,11 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
         val selectedCase = _uiState.value.selectedCaseFilterId?.let { id ->
             allCases.value.firstOrNull { it.id == id }
         }
-        _uiState.update { it.copy(isAcquiring = true, error = null) }
+        _uiState.update { it.copy(isAcquiring = true, error = null, lastAcquisition = null) }
         viewModelScope.launch {
+            try {
             val res = withContext(Dispatchers.IO) {
+                val acquisitionContext = currentCoroutineContext()
                 LogicalAcquisitionEngine.createLogicalContainerZip(
                     context = ctx,
                     sourceFileUris = sourceFileUris,
@@ -867,7 +877,8 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                     destZipUri = destZipUri,
                     archiveFileName = archiveFileName,
                     caseCode = selectedCase?.caseCode ?: "",
-                    examiner = selectedCase?.investigatorName ?: ""
+                    examiner = selectedCase?.investigatorName ?: "",
+                    checkActive = { acquisitionContext.ensureActive() }
                 )
             }
             res.onSuccess { result ->
@@ -875,16 +886,23 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
                     it.copy(
                         isAcquiring = false,
                         lastAcquisition = result,
-                        message = "تم إنشاء حاوية الأدلة (${result.fileName} — ${result.entryCount} ملف) وحساب SHA-256."
+                        message = if (result.warnings.isEmpty()) {
+                            "تم إنشاء حاوية الأدلة (${result.fileName} — ${result.entryCount} ملف) والتحقق من SHA-256."
+                        } else {
+                            "حاوية جزئية (${result.entryCount} ملف) — راجع التحذيرات؛ تطابقت بصمة المخرجات فقط."
+                        }
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         isAcquiring = false,
-                        error = err.message ?: "تعذّر إنشاء حاوية الأدلة."
+                        error = (err.message ?: "تعذّر إنشاء حاوية الأدلة.") + " — قد يبقى ملف وجهة غير مكتمل؛ لا تعتمده دليلاً."
                     )
                 }
+            }
+            } finally {
+                _uiState.update { it.copy(isAcquiring = false) }
             }
         }
     }

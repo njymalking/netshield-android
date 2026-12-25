@@ -1,0 +1,6 @@
+# Bounded ext root directory inspection
+Supports only non-indexed single-block extent root directories with a depth-zero single extent. Names are escaped byte representations (not Unicode decoding). Records are preliminary, not checksum-verified. Unsupported layouts, truncated partitions and malformed records are rejected. No recursive traversal, file extraction, journal replay, encrypted filename decoding or deleted recovery. Results appear in analysis text and JSON, with text included in PDF/DOCX. Synthetic regression tests cover bounds and malformed records.
+
+Update: supports up to 128 directory blocks mapped by up to four inline leaf extents. Rejects holes, duplicate physical blocks, unwritten extents, invalid names and out-of-range mappings. Percent escapes are unambiguous. Indexed directories and external extent tree nodes remain unsupported. Existing report integration automatically includes the expanded records.
+
+Latest update: external extent tree nodes are supported up to depth five, 128 visited nodes and 128 dense data blocks. Duplicate nodes, cycles, metadata/data overlap, invalid depth and out-of-range blocks are rejected. Metadata checksums, indexed directories and recursive traversal remain unsupported.

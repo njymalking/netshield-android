@@ -3,7 +3,26 @@ name: Build Android APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      sign_beta:
+        description: 'Publish APK using the permanent beta signing key'
+        type: boolean
+        default: false
+      package_mode:
+        description: 'parallel keeps the existing app and its data untouched'
+        type: choice
+        options: [parallel, original]
+        default: parallel
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -12,6 +31,16 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate signing request
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_beta
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/feature/forensic-validation|refs/heads/main) ;;
+            *) echo 'Signing requires an explicitly trusted branch'; exit 1 ;;
+          esac
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -32,7 +61,8 @@ jobs:
             yes | "$SDKMANAGER" --licenses > /dev/null || true
           fi
 
-      - name: Prepare debug keystore
+      # This key is disposable; it must never be used for a distributed update.
+      - name: Prepare CI-only debug keystore
         run: |
           if [ ! -f debug.keystore ]; then
             if [ -f debug.keystore.base64 ]; then
@@ -52,16 +82,254 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          # Same-repository PRs may warm their own cache; forks remain read-only.
+          cache-read-only: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+          cache-cleanup: on-success
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Verify evidence privacy configuration
+        run: python3 ci/check-evidence-privacy.py
 
-      - name: Upload Debug APK artifact
+      - name: Test CI dependency recovery policy
+        run: bash ci/test-gradle-recovery.sh
+
+      - name: Test independent custody verification
+        run: |
+          python3 -m venv "$RUNNER_TEMP/custody-verify"
+          "$RUNNER_TEMP/custody-verify/bin/python" -m pip install cryptography==46.0.5
+          "$RUNNER_TEMP/custody-verify/bin/python" tools/verify_custody.py --self-test
+
+      - name: Test independent acquisition verification
+        run: python3 -m unittest discover -s tools -p test_verify_acquisition.py -v
+
+      - name: Test independent USB image verification
+        run: python3 -m unittest discover -s tools -p test_verify_usb_image.py -v
+
+      - name: Test authorized USB ADB companion
+        run: python3 -m unittest discover -s tools -p test_acquire_adb.py -v
+
+      - name: Cache Robolectric API 33 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/13-robolectric-9030017-i7
+          key: robolectric-api33-i7-${{ runner.os }}-${{ hashFiles('ci/prepare-robolectric.sh') }}
+
+          restore-keys: |
+            robolectric-api33-i7-${{ runner.os }}-
+
+      - name: Cache Robolectric API 36 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-api36-i7-${{ runner.os }}-${{ hashFiles('ci/prepare-robolectric.sh') }}
+          restore-keys: |
+            robolectric-api36-i7-${{ runner.os }}-
+
+      - name: Test Robolectric runtime preparation
+        run: bash ci/test-prepare-robolectric.sh
+
+      - name: Prepare verified Robolectric runtime
+        run: bash ci/prepare-robolectric.sh
+
+      - name: Ensure real ext4 and F2FS fixture tooling
+        run: |
+          if ! command -v mke2fs || ! command -v mkfs.f2fs; then
+            sudo apt-get update
+            sudo apt-get install -y e2fsprogs f2fs-tools
+          fi
+          command -v mke2fs
+          command -v mkfs.f2fs
+
+      - name: Run unit tests
+        run: bash ci/run-gradle.sh :app:testDebugUnitTest
+
+      - name: Upload unit test reports
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: NetShield-debug-apk
+          name: NetShield-unit-test-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: warn
+
+      - name: Build Debug APK
+        env:
+          SIGN_BETA: ${{ github.event_name == 'workflow_dispatch' && inputs.sign_beta }}
+          PACKAGE_MODE: ${{ inputs.package_mode || 'original' }}
+        run: |
+          args=()
+          if [[ "$SIGN_BETA" == "true" ]]; then
+            args+=("-PnetshieldCiVersion=$((GITHUB_RUN_NUMBER + 1))")
+            if [[ "$PACKAGE_MODE" == "parallel" ]]; then args+=("-PnetshieldParallelBeta=true"); fi
+          fi
+          bash ci/run-gradle.sh :app:assembleDebug "${args[@]}"
+
+      - name: Prepare validation fixtures
+        run: python3 ci/generate-validation-fixtures.py validation-fixtures
+
+      - name: Upload validation fixtures
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-validation-fixtures
+          path: validation-fixtures/
+          if-no-files-found: error
+
+      - name: Upload CI-only input for signing (not an update)
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_beta
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-CI-only-DO-NOT-INSTALL
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  custody-device-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare debug keystore
+        run: |
+          chmod +x gradlew
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+            else
+              keytool -genkeypair -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+      - name: Enable emulator acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Test custody PDF and ZIP on Android 33
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash ci/run-gradle.sh :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.CustodyPdfDeviceTest
+      - name: Upload device test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-custody-device-test-reports
+          path: |
+            app/build/outputs/androidTest-results/
+            app/build/reports/androidTests/
+          if-no-files-found: warn
+
+  sign-beta:
+    needs: [build, custody-device-tests]
+    if: github.event_name == 'workflow_dispatch' && inputs.sign_beta && (github.ref == 'refs/heads/feature/forensic-validation' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    environment: netshield-beta-signing
+    permissions:
+      contents: read
+    steps:
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Download CI-only APK
+        uses: actions/download-artifact@v4
+        with:
+          name: NetShield-CI-only-DO-NOT-INSTALL
+          path: ci-input
+
+      # Separate runner, no Gradle build, no repository checkout, no dependency cache.
+      - name: Sign and verify against pinned certificate
+        shell: bash
+        env:
+          SIGN_KEY_B64: ${{ secrets.NETSHIELD_KEYSTORE_B64 }}
+          SIGN_STORE_PASS: ${{ secrets.NETSHIELD_STORE_PASSWORD }}
+          SIGN_KEY_PASS: ${{ secrets.NETSHIELD_KEY_PASSWORD }}
+          SIGN_ALIAS: ${{ secrets.NETSHIELD_KEY_ALIAS }}
+          EXPECTED_CERT: ${{ vars.NETSHIELD_CERT_SHA256 }}
+          PACKAGE_MODE: ${{ inputs.package_mode }}
+        run: |
+          set -euo pipefail
+          umask 077
+          for name in SIGN_KEY_B64 SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS EXPECTED_CERT; do
+            if [[ -z "${!name}" ]]; then
+              echo "::error::Missing permanent signing configuration: $name"
+              exit 1
+            fi
+          done
+          expected="$(printf '%s' "$EXPECTED_CERT" | tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]')"
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || { echo 'Invalid pinned certificate digest'; exit 1; }
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          signer="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          [[ -x "$signer" ]] || { echo 'apksigner not found'; exit 1; }
+          aapt="$(dirname "$signer")/aapt"
+          [[ -x "$aapt" ]] || { echo 'aapt not found'; exit 1; }
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s' "$SIGN_KEY_B64" | base64 --decode > "$keydir/signing.keystore"
+          unset SIGN_KEY_B64
+          keytool -exportcert -storetype PKCS12 -keystore "$keydir/signing.keystore" \
+            -alias "$SIGN_ALIAS" -storepass:env SIGN_STORE_PASS -file "$keydir/cert.der"
+          actual_key="$(sha256sum "$keydir/cert.der" | cut -d ' ' -f1)"
+          [[ "$actual_key" == "$expected" ]] || {
+            echo '::error::Imported keystore certificate differs from pinned identity'; exit 1;
+          }
+          echo 'Imported keystore certificate matches pinned identity'
+          mkdir -p signed
+          "$signer" sign --ks "$keydir/signing.keystore" --ks-type PKCS12 --ks-key-alias "$SIGN_ALIAS" \
+            --ks-pass env:SIGN_STORE_PASS --key-pass env:SIGN_KEY_PASS \
+            --v4-signing-enabled false --out signed/app-debug.apk ci-input/app-debug.apk
+          unset SIGN_STORE_PASS SIGN_KEY_PASS SIGN_ALIAS
+          "$signer" verify --verbose --print-certs signed/app-debug.apk > signed/APK-CERTIFICATE.txt
+          # Support legacy and scheme-qualified apksigner certificate labels.
+          # Require one reported signer and every extracted certificate to match.
+          mapfile -t signer_counts < <(sed -nE 's/^Number of signers: ([0-9]+)[[:space:]]*$/\1/p' signed/APK-CERTIFICATE.txt)
+          mapfile -t fingerprints < <(sed -nE '
+            s/^Signer #[0-9]+ certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\1/p
+            s/^V[0-9]+(\.[0-9]+)? Signer: certificate SHA-256 digest: ([[:xdigit:]]{64})[[:space:]]*$/\2/p
+          ' signed/APK-CERTIFICATE.txt)
+          if [[ "${#signer_counts[@]}" != 1 || "${signer_counts[0]:-}" != 1 || "${#fingerprints[@]}" == 0 ]]; then
+            echo '::error::Unable to establish exactly one APK signer and its certificate'
+            cat signed/APK-CERTIFICATE.txt
+            exit 1
+          fi
+          for fingerprint in "${fingerprints[@]}"; do
+            [[ "${fingerprint,,}" == "$expected" ]] || {
+              echo '::error::APK signer certificate differs from pinned identity'
+              cat signed/APK-CERTIFICATE.txt
+              exit 1
+            }
+          done
+          echo 'APK signer certificate matches pinned identity'
+          package=com.aistudio.netshield.kqzrmx
+          if [[ "$PACKAGE_MODE" == parallel ]]; then package="$package.beta"; fi
+          "$aapt" dump badging signed/app-debug.apk > "$keydir/badging.txt"
+          grep -Fq "package: name='$package' versionCode='$((GITHUB_RUN_NUMBER + 1))'" "$keydir/badging.txt" || {
+            echo '::error::Unexpected package or version code'; exit 1;
+          }
+          if grep -q "^application-debuggable" "$keydir/badging.txt"; then
+            echo "::error::Published beta APK must not be debuggable"; exit 1
+          fi
+          printf 'package=%s\nversionCode=%s\ncertificateSHA256=%s\ncommit=%s\n' \
+            "$package" "$((GITHUB_RUN_NUMBER + 1))" "$expected" "$GITHUB_SHA" > signed/BUILD-IDENTITY.txt
+          (cd signed && sha256sum app-debug.apk > APK-SHA256.txt)
+
+      - name: Upload permanently signed beta APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NetShield-signed-beta
+          path: signed/
           if-no-files-found: error

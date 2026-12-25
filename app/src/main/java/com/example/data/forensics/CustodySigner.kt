@@ -14,7 +14,8 @@ data class CustodyHeadSignature(
     val signedPayload: String,
     val signatureBase64: String,
     val publicKeyFingerprintSha256: String,
-    val verifiedLocally: Boolean
+    val verifiedLocally: Boolean,
+    val publicKeyBase64: String = ""
 )
 
 /**
@@ -64,7 +65,8 @@ object CustodySigner {
             signedPayload = payload,
             signatureBase64 = Base64.getEncoder().encodeToString(sigBytes),
             publicKeyFingerprintSha256 = pubFp,
-            verifiedLocally = verified
+            verifiedLocally = verified,
+            publicKeyBase64 = Base64.getEncoder().encodeToString(entry.certificate.publicKey.encoded)
         )
     }
 }

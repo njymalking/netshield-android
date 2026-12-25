@@ -16,8 +16,11 @@ android {
     applicationId = "com.aistudio.netshield.kqzrmx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    val ciVersion = providers.gradleProperty("netshieldCiVersion").orNull?.toInt()
+    require(ciVersion == null || ciVersion >= 2)
+    versionCode = ciVersion ?: 1
+    versionName = if (ciVersion == null) "1.0" else "1.0-beta.$ciVersion"
+    manifestPlaceholders["netshieldInstallLabel"] = "@string/app_name"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -50,6 +53,12 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Published beta builds must not expose app-private case/evidence data to run-as.
+      if (providers.gradleProperty("netshieldCiVersion").isPresent) isDebuggable = false
+      if (providers.gradleProperty("netshieldParallelBeta").orNull == "true") {
+        applicationIdSuffix = ".beta"
+        manifestPlaceholders["netshieldInstallLabel"] = "درع الشبكة - Beta"
+      }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")
@@ -63,7 +72,24 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val useMirror = providers.gradleProperty("netshieldCentralMirror").orNull == "true"
+        test.systemProperty("robolectric.dependency.repo.url",
+          if (useMirror) "https://maven-central.storage-download.googleapis.com/maven2/"
+          else "https://repo.maven.apache.org/maven2/")
+        test.systemProperty("robolectric.dependency.repo.id",
+          if (useMirror) "GoogleHostedMavenCentral" else "MavenCentral")
+        test.testLogging {
+          exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+          showCauses = true
+          showStackTraces = true
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
