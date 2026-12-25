@@ -1,0 +1,72 @@
+package com.example
+
+import com.example.data.forensics.*
+import org.junit.Test
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.io.RandomAccessFile
+
+class F2fsCheckpointInspectorTest {
+    @get:Rule val folder=TemporaryFolder()
+    private fun fixture(): java.io.File {
+        val file=folder.newFile()
+        RandomAccessFile(file,"rw").use { f ->
+            f.setLength(8192L*4096)
+            val raw=ByteArray(3072)
+            val b=ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+            b.putInt(0,0xf2f52010.toInt()); b.putInt(8,9); b.putInt(12,3); b.putInt(16,12); b.putInt(20,9)
+            b.putLong(36,8192); b.putInt(48,15)
+            listOf(2,2,2,1,8).forEachIndexed { i,v -> b.putInt(52+i*4,v) }
+            b.putInt(72,512); listOf(512,1536,2560,3584,4096).forEachIndexed { i,v -> b.putInt(76+i*4,v) }
+            b.putInt(96,3); b.putInt(100,1); b.putInt(104,2)
+            f.seek(1024); f.write(raw); f.seek(5120); f.write(raw)
+            for(index in 1..2) {
+                val cp=ByteArray(4096); val h=ByteBuffer.wrap(cp).order(ByteOrder.LITTLE_ENDIAN)
+                h.putLong(0,index.toLong()); h.putLong(8,3000); h.putLong(16,10)
+                h.putInt(32,4); h.putInt(132,1); h.putInt(136,4); h.putInt(140,1)
+                h.putInt(144,3); h.putInt(148,1); h.putInt(152,4)
+                h.putInt(156,64); h.putInt(160,64); h.putInt(164,4092)
+                h.putInt(4092,F2fsCheckpointInspector.checkpointCrc(cp,4092).toInt())
+                val start=512L+(index-1)*512
+                f.seek(start*4096); f.write(cp); f.seek((start+3)*4096); f.write(cp)
+            }
+        }
+        return file
+    }
+    @Test fun selectsNewestValidEndpointPairAndFallsBack() {
+        val file=fixture()
+        withImageFile(file) { source ->
+            val before=ImageFingerprint.sha256(source)
+            val result=F2fsCheckpointInspector.inspect(source)
+            assertEquals(true,result.copiesAgree); assertEquals(2,result.selectedPack)
+            assertEquals("2",result.packs.last().version)
+            assertEquals(4096L,result.primary!!.main)
+            assertEquals(before,ImageFingerprint.sha256(source))
+        }
+        RandomAccessFile(file,"rw").use { f -> f.seek(1027L*4096+200); f.write(1) }
+        withImageFile(file) { source ->
+            val result=F2fsCheckpointInspector.inspect(source)
+            assertEquals(1,result.selectedPack)
+            assertEquals("UNAVAILABLE_OR_INVALID",result.packs.last().status)
+        }
+    }
+    @Test fun rejectsDisagreementAndHonorsCaptureBounds() {
+        val file=fixture()
+        RandomAccessFile(file,"rw").use { f -> f.seek(5120+108L); f.write(1) }
+        withImageFile(file) {
+            val r=F2fsCheckpointInspector.inspect(it)
+            assertEquals(false,r.copiesAgree); assertNull(r.selectedPack)
+            assertTrue(r.packs.isEmpty())
+            val short=F2fsCheckpointInspector.inspect(it,0,8192)
+            assertNull(short.selectedPack)
+            assertTrue(runCatching { F2fsCheckpointInspector.inspect(it,cancelled={true}) }.exceptionOrNull() is java.util.concurrent.CancellationException)
+        }
+    }
+    @Test fun crcMatchesIndependentStandardVector() {
+        // IEEE CRC32 with initial all-ones and no final XOR.
+        assertEquals(0x340bc6d9L,F2fsCheckpointInspector.crc("123456789".toByteArray(),seed=0xffffffffL))
+    }
+}

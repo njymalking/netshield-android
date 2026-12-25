@@ -157,6 +157,35 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     appendLine(scan.limitation)
                                 }.onFailure { appendLine("مسح آثار الحذف غير متاح: " + it.message) }
                             }
+                            val standaloneF2fs = if(findings.isEmpty() && AndroidImageProbe.inspect(source).any { it.filesystem=="F2FS" })
+                                F2fsCheckpointInspector.inspect(source,0,count) { job?.isActive==false } else null
+                            fun f2fsJson(result: F2fsCheckpointInspector.Result): JSONObject {
+                                fun layout(g: F2fsCheckpointInspector.Layout?): Any = g?.let { JSONObject()
+                                    .put("blockCount",it.blockCount).put("segmentCount",it.segmentCount)
+                                    .put("checkpoint",it.checkpoint).put("sit",it.sit).put("nat",it.nat)
+                                    .put("ssa",it.ssa).put("main",it.main).put("mainSegments",it.mainSegments)
+                                    .put("rootInode",it.rootInode).put("nodeInode",it.nodeInode).put("metaInode",it.metaInode)
+                                    .put("uuid",it.uuid).put("checkpointPayload",it.checkpointPayload)
+                                    .put("featureFlags",it.featureFlags).put("superChecksum",it.superChecksum) } ?: JSONObject.NULL
+                                return JSONObject().put("primary",layout(result.primary)).put("secondary",layout(result.secondary))
+                                    .put("copiesAgree",result.copiesAgree ?: JSONObject.NULL).put("selectedPack",result.selectedPack ?: JSONObject.NULL)
+                                    .put("warnings",JSONArray(result.warnings)).put("packs",JSONArray(result.packs.map { p ->
+                                        JSONObject().put("index",p.index).put("startBlock",p.startBlock).put("status",p.status)
+                                            .put("version",p.version ?: JSONObject.NULL).put("totalBlocks",p.totalBlocks ?: JSONObject.NULL)
+                                            .put("flags",p.flags ?: JSONObject.NULL).put("userBlocks",p.userBlocks ?: JSONObject.NULL)
+                                            .put("validBlocks",p.validBlocks ?: JSONObject.NULL).put("freeSegments",p.freeSegments ?: JSONObject.NULL)
+                                            .put("validNodes",p.validNodes ?: JSONObject.NULL).put("validInodes",p.validInodes ?: JSONObject.NULL)
+                                            .put("nextNid",p.nextNid ?: JSONObject.NULL).put("sitBitmapBytes",p.sitBitmapBytes ?: JSONObject.NULL)
+                                            .put("natBitmapBytes",p.natBitmapBytes ?: JSONObject.NULL).put("warning",p.warning ?: JSONObject.NULL) }))
+                            }
+                            fun StringBuilder.appendF2fs(r: F2fsCheckpointInspector.Result) {
+                                appendLine("F2FS — فحص بنية النظام ونقاط التحقق")
+                                appendLine("Superblock primary: "+r.primary)
+                                appendLine("Superblock secondary: "+r.secondary)
+                                appendLine("Selected checkpoint: "+(r.selectedPack ?: "—"))
+                                r.packs.forEach { appendLine(it.toString()) }
+                                r.warnings.forEach { appendLine("تحذير F2FS: "+it) }
+                            }
                             val rendered = buildString {
                                 appendLine("درع الشبكة — تقرير تحليل صورة أندرويد")
                                 appendLine("الملخص التنفيذي")
@@ -187,6 +216,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     deleted[f.partition.index]?.let { appendDeleted(it) }
                                     if (f.ext != null && f.partition.index !in deleted) appendLine("لم يُمسح القسم ضمن حد ثمانية أقسام")
                                     f.f2fs?.let { appendLine("F2FS: $it") }
+                                    f.f2fsCheckpoint?.let { appendF2fs(it) }
                                     f.warnings.forEach { appendLine("تحذير: $it") }
                                 }
                                 if (findings.isEmpty()) appendLine("مؤشرات عند بداية الصورة: " + AndroidImageProbe.inspect(source).joinToString())
@@ -195,6 +225,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     appendLine(root.limitation)
                                 }?.onFailure { appendLine("تعذر قراءة المجلد الجذري: " + it.message) }
                                 standaloneDeleted?.let { appendDeleted(it) }
+                                standaloneF2fs?.let { appendF2fs(it) }
                                 appendLine("فحص أولي لمصدر قابل للقراءة العشوائية؛ لا يثبت الأصالة أو اكتمال المصدر ولا يستخرج الملفات.")
                             }
                             val structured = JSONObject().put("schema", "netshield-image-analysis/v1")
@@ -217,6 +248,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 .put("standaloneExtRoot", standalone?.getOrNull()?.let { root -> JSONObject().put("entries", JSONArray(root.entries.map { JSONObject().put("inode", it.inode).put("name", it.name).put("type", it.type).put("path", it.path).put("bytes", it.size ?: JSONObject.NULL).put("sha256", it.sha256 ?: JSONObject.NULL).put("warning", it.warning ?: JSONObject.NULL).put("inodeAllocation", it.inodeAllocation).put("dataAllocation", it.dataAllocation).put("holeBlocks", it.holeBlocks).put("unwrittenBlocks", it.unwrittenBlocks).put("mode", it.mode ?: JSONObject.NULL).put("links", it.links ?: JSONObject.NULL).put("modifiedEpoch", it.modifiedEpoch ?: JSONObject.NULL).put("deletionEpoch", it.deletionEpoch ?: JSONObject.NULL) })).put("limitation", root.limitation) } ?: JSONObject.NULL)
                                 .put("extDeletedInodeScans",JSONArray(deleted.map { (index,result) -> deletedJson(result).put("partitionIndex",index) }))
                                 .put("standaloneExtDeletedScan",standaloneDeleted?.let { deletedJson(it) } ?: JSONObject.NULL)
+                                .put("standaloneF2fsCheckpoint",standaloneF2fs?.let { f2fsJson(it) } ?: JSONObject.NULL)
+                                .put("f2fsCheckpoints",JSONArray(findings.mapNotNull { f -> f.f2fsCheckpoint?.let { f2fsJson(it).put("partitionIndex",f.partition.index) } }))
                                 .put("deletedScanPartitionLimit",8)
                                 .put("reportText", rendered).put("limitation", "Preliminary analysis; not source authenticity or file recovery")
                             check(ImageFingerprint.sha256(source) { job?.isActive == false } == (count to hash)) { "Image changed during analysis" }

@@ -8,7 +8,7 @@ object AndroidPartitionAnalyzer {
         val byteOffset: Long, val signatures: List<AndroidImageProbe.Finding>,
         val ext: ExtSuperblockInspector.Result? = null,
         val f2fs: F2fsSuperblockInspector.Result? = null,
-        val warnings: List<String> = emptyList())
+        val warnings: List<String> = emptyList(), val f2fsCheckpoint: F2fsCheckpointInspector.Result? = null)
     fun inspect(image: File, sectorSize: Int = 512): List<Finding> = withImageFile(image) { inspect(it, sectorSize) }
     fun inspect(image: ImageReadSource, sectorSize: Int = 512): List<Finding> {
         val gpt = GptImageInspector.inspect(image, sectorSize)
@@ -35,7 +35,8 @@ object AndroidPartitionAnalyzer {
             } else null
             if (ext?.exceedsImage == true) warnings.add("ext geometry exceeds captured partition bytes")
             if (f2fs?.primary?.exceedsImage == true || f2fs?.secondary?.exceedsImage == true) warnings.add("F2FS geometry exceeds captured partition bytes")
-            Finding(partition, offset, signatures, ext, f2fs, warnings)
+            val checkpoint = if (f2fs != null) F2fsCheckpointInspector.inspect(image,offset,bytes) else null
+            Finding(partition, offset, signatures, ext, f2fs, warnings, checkpoint)
         }
     }
 }
