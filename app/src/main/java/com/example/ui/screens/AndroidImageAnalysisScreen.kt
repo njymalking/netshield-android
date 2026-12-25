@@ -34,6 +34,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
     var json by remember { mutableStateOf("") }
     var imageUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var candidates by remember { mutableStateOf(emptyList<ExtDerivedEvidence.Candidate>()) }
+    var deletedCandidates by remember { mutableStateOf(emptyList<ExtDeletedRecovery.Selection>()) }
+    var selectedDeleted by remember { mutableStateOf<ExtDeletedRecovery.Selection?>(null) }
     var selected by remember { mutableStateOf<ExtDerivedEvidence.Candidate?>(null) }
     var query by remember { mutableStateOf("") }
     var authorization by remember { mutableStateOf("") }
@@ -98,6 +100,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
             json = ""
             imageUri = null
             candidates = emptyList()
+            deletedCandidates = emptyList()
+            selectedDeleted = null
             selected = null
             derived = null
             derivedUri = null
@@ -224,12 +228,20 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     }
                             } + standalone?.getOrNull()?.entries.orEmpty().filter(ExtDerivedEvidence::eligible)
                                 .map { e -> ExtDerivedEvidence.Candidate(null,0,count,hash,e) }
-                            Triple(rendered,structured.toString(2),available)
+                            val recoverable = findings.filter { it.ext?.checksum == "VALID" && it.ext?.exceedsImage == false }.flatMap { f ->
+                                deleted[f.partition.index]?.getOrNull()?.candidates.orEmpty().filter(ExtDeletedRecovery::eligible)
+                                    .map { ExtDeletedRecovery.Selection(f.partition.index,f.byteOffset,
+                                        (f.partition.lastLba-f.partition.firstLba+1)*selectedSector,hash,it) }
+                            } + standaloneDeleted?.getOrNull()?.candidates.orEmpty().filter(ExtDeletedRecovery::eligible)
+                                .filter { ExtSuperblockInspector.inspect(source,0,count).let { g -> g.checksum=="VALID" && !g.exceedsImage } }
+                                .map { ExtDeletedRecovery.Selection(null,0,count,hash,it) }
+                            Triple(rendered,structured.toString(2),available to recoverable)
                         }
                     }
                     report = output.first
                     json = output.second
-                    candidates = output.third
+                    candidates = output.third.first
+                    deletedCandidates = output.third.second
                     imageUri = uri
                     status = "اكتمل الفحص الأولي"
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
@@ -273,7 +285,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                 val matches = candidates.filter { it.entry.path.contains(query,ignoreCase = true) }
                 Text("النتائج: " + matches.size + " (عرض أول 50)")
                 matches.take(50).forEach { candidate ->
-                    OutlinedButton(onClick = { selected = candidate; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { selected = candidate; selectedDeleted = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
                         Text((if (selected == candidate) "✓ " else "") + (candidate.partitionIndex?.let { "P$it " } ?: "") + candidate.entry.path + " | " + candidate.entry.size + " B")
                     }
                 }
@@ -305,12 +317,46 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                         }
                     },enabled = !busy && authorization.isNotBlank()) { Text("استخراج الملف والتحقق منه") }
                 }
+            } else Text("لا توجد ملفات حالية مؤهلة للاستخراج وفق الشروط الحالية.")
+            if (deletedCandidates.isNotEmpty()) {
+                Text("استرداد محتمل لآثار الحذف",style = MaterialTheme.typography.titleMedium)
+                Text("مرشحات للفحص: " + deletedCandidates.size + " (أول 50). لا يمكن إثبات المحتوى الأصلي؛ تُرفض الكتل المخصصة أو الخرائط غير السليمة.")
+                deletedCandidates.take(50).forEach { candidate ->
+                    OutlinedButton(onClick = { selectedDeleted = candidate; selected = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
+                        Text((if(selectedDeleted==candidate) "✓ " else "") + "inode " + candidate.inode.inode + " | " + (candidate.partitionIndex?.let { "P$it" } ?: "RAW") + " | " + candidate.inode.size + " B")
+                    }
+                }
+                selectedDeleted?.let { candidate ->
+                    OutlinedTextField(value = authorization,onValueChange = { authorization = it.take(512) },label = { Text("مرجع تصريح الاسترداد") },enabled = !busy,modifier = Modifier.fillMaxWidth())
+                    Button(onClick = {
+                        val sourceUri=imageUri
+                        val auth=authorization.trim()
+                        if(sourceUri!=null && auth.isNotEmpty()) {
+                            busy=true; derived=null; derivedUri=null
+                            status="جارٍ التحقق من المرشح ومحاولة الاسترداد"
+                            scope.launch {
+                                try {
+                                    derived=withContext(Dispatchers.IO) {
+                                        val job=coroutineContext[kotlinx.coroutines.Job]
+                                        val descriptor=requireNotNull(context.contentResolver.openFileDescriptor(sourceUri,"r"))
+                                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+                                            ExtDeletedRecovery.acquire(archiveRoot,ChannelImageSource(stream.channel),candidate,auth) { job?.isActive==false }
+                                        }
+                                    }
+                                    status="تم حفظ محتوى مسترد محتمل؛ لا توجد بصمة أصلية لإثبات المطابقة"
+                                } catch(e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch(e: Exception) { status="رُفض الاسترداد أو تعذر: " + e.message }
+                                finally { busy=false }
+                            }
+                        }
+                    },enabled = !busy && authorization.isNotBlank()) { Text("محاولة استرداد المرشح") }
+                }
+            }
                 derived?.let { record ->
                     Text("الدليل المحفوظ: " + record.id + "\nSHA-256: " + record.sha256)
                     Button(onClick = { exportDerived.launch("netshield-derived-" + record.id + ".zip") },enabled = !busy) { Text("تصدير حزمة الدليل ZIP") }
                 }
                 derivedUri?.let { uri -> Button(onClick = { onRegister(uri) },enabled = !busy) { Text("تسجيل حزمة الدليل المشتق المتحقق منها") } }
-            } else Text("لا توجد ملفات مؤهلة للاستخراج وفق الشروط الحالية.")
             report.lines().filter { it.isNotBlank() }.forEach { line ->
                 if (line.startsWith("القسم رقم") || line.startsWith("درع الشبكة") || line == "الملخص التنفيذي")
                     Text(line, style = MaterialTheme.typography.titleMedium)
