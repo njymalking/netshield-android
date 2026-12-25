@@ -108,6 +108,20 @@ jobs:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented/13-robolectric-9030017-i7
           key: robolectric-api33-i7-${{ runner.os }}-${{ hashFiles('ci/prepare-robolectric.sh') }}
 
+          restore-keys: |
+            robolectric-api33-i7-${{ runner.os }}-
+
+      - name: Cache Robolectric API 36 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-api36-i7-${{ runner.os }}-${{ hashFiles('ci/prepare-robolectric.sh') }}
+          restore-keys: |
+            robolectric-api36-i7-${{ runner.os }}-
+
+      - name: Test Robolectric runtime preparation
+        run: bash ci/test-prepare-robolectric.sh
+
       - name: Prepare verified Robolectric runtime
         run: bash ci/prepare-robolectric.sh
 

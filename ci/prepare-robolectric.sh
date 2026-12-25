@@ -1,14 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 # Robolectric resolves SDK jars independently of Gradle's dependency cache.
-version=13-robolectric-9030017-i7
-relative="org/robolectric/android-all-instrumented/$version"
-name="android-all-instrumented-$version"
-target="$HOME/.m2/repository/$relative"
-mkdir -p "$target"
-tmp="$(mktemp -d "$target/.download.XXXXXX")"
-trap 'rm -rf "$tmp"' EXIT
-
 verify() {
   local file="$1" checksum="$2" expected actual
   [[ -s "$file" && -s "$checksum" ]] || return 1
@@ -25,29 +17,44 @@ download() {
     --output "$output" "$url"
 }
 
-for extension in pom jar; do
-  file="$name.$extension"
-  if verify "$target/$file" "$target/$file.sha512"; then
-    echo "Verified cached Robolectric $extension"
-    continue
-  fi
-  ok=false
-  for repository in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
-    rm -f "$tmp/$file" "$tmp/$file.sha512"
-    echo "Resolving Robolectric $extension from $repository"
-    if download "$repository/$relative/$file.sha512" "$tmp/$file.sha512" &&
-       download "$repository/$relative/$file" "$tmp/$file" &&
-       verify "$tmp/$file" "$tmp/$file.sha512"; then
-      mv -f "$tmp/$file.sha512" "$target/$file.sha512"
-      mv -f "$tmp/$file" "$target/$file"
-      ok=true
-      break
+
+prepare() (
+  local version="$1"
+  relative="org/robolectric/android-all-instrumented/$version"
+  name="android-all-instrumented-$version"
+  target="$HOME/.m2/repository/$relative"
+  mkdir -p "$target"
+  tmp="$(mktemp -d "$target/.download.XXXXXX")"
+  trap 'rm -rf "$tmp"' EXIT
+
+  for extension in pom jar; do
+    file="$name.$extension"
+    if verify "$target/$file" "$target/$file.sha512"; then
+      echo "Verified cached Robolectric $extension"
+      continue
     fi
-    echo "::warning::Robolectric $extension download or checksum validation failed at $repository"
+    ok=false
+    for repository in https://repo.maven.apache.org/maven2 https://maven-central.storage-download.googleapis.com/maven2; do
+      rm -f "$tmp/$file" "$tmp/$file.sha512"
+      echo "Resolving Robolectric $extension from $repository"
+      if download "$repository/$relative/$file.sha512" "$tmp/$file.sha512" &&
+         download "$repository/$relative/$file" "$tmp/$file" &&
+         verify "$tmp/$file" "$tmp/$file.sha512"; then
+        mv -f "$tmp/$file.sha512" "$target/$file.sha512"
+        mv -f "$tmp/$file" "$target/$file"
+        ok=true
+        break
+      fi
+      echo "::warning::Robolectric $extension download or checksum validation failed at $repository"
+    done
+    if [[ "$ok" != true ]]; then
+      echo "::error::Unable to obtain verified Robolectric $extension from either Maven Central endpoint"
+      exit 1
+    fi
   done
-  if [[ "$ok" != true ]]; then
-    echo "::error::Unable to obtain verified Robolectric $extension from either Maven Central endpoint"
-    exit 1
-  fi
-done
-echo "Robolectric API 33 runtime ready"
+  echo "Robolectric $version runtime ready"
+)
+
+# Keep all SDKs exercised by the current test suite, without changing test SDK levels.
+prepare 13-robolectric-9030017-i7
+prepare 16-robolectric-13921718-i7
