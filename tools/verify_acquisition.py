@@ -38,7 +38,7 @@ def verify(path, max_bytes=128 * 1024**3, trusted_sha256=None, trusted_image_sha
             raise ValueError("Metadata digest mismatch")
         record = json.loads(metadata)
         if trusted_image_sha256 is not None:
-            if record.get("method") not in ("EXT_IMAGE_DERIVED_FILE", "EXT_IMAGE_DELETED_CANDIDATE") or record.get("imageSha256") != trusted_image_sha256:
+            if record.get("method") not in ("EXT_IMAGE_DERIVED_FILE", "EXT_IMAGE_DELETED_CANDIDATE", "F2FS_IMAGE_DIRECT_CANDIDATE") or record.get("imageSha256") != trusted_image_sha256:
                 raise ValueError("Trusted source image digest mismatch")
         size = record["bytes"]
         if type(size) is not int or not 0 < size <= max_bytes:

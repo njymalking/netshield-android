@@ -35,6 +35,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
     var imageUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var candidates by remember { mutableStateOf(emptyList<ExtDerivedEvidence.Candidate>()) }
     var deletedCandidates by remember { mutableStateOf(emptyList<ExtDeletedRecovery.Selection>()) }
+    var f2fsCandidates by remember { mutableStateOf(emptyList<F2fsDerivedEvidence.Selection>()) }
+    var selectedF2fs by remember { mutableStateOf<F2fsDerivedEvidence.Selection?>(null) }
     var selectedDeleted by remember { mutableStateOf<ExtDeletedRecovery.Selection?>(null) }
     var selected by remember { mutableStateOf<ExtDerivedEvidence.Candidate?>(null) }
     var query by remember { mutableStateOf("") }
@@ -102,6 +104,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
             candidates = emptyList()
             deletedCandidates = emptyList()
             selectedDeleted = null
+            f2fsCandidates = emptyList()
+            selectedF2fs = null
             selected = null
             derived = null
             derivedUri = null
@@ -181,7 +185,8 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                             .put("footerMatches",n.footerMatches).put("sitBit",n.sitBit ?: JSONObject.NULL)
                                             .put("natSource",n.natSource).put("sitSource",n.sitSource)
                                             .put("mode",n.mode ?: JSONObject.NULL).put("bytes",n.size ?: JSONObject.NULL)
-                                            .put("links",n.links ?: JSONObject.NULL) })) } ?: JSONObject.NULL)
+                                            .put("links",n.links ?: JSONObject.NULL).put("directSha256",n.directSha256 ?: JSONObject.NULL)
+                                            .put("directBlocks",JSONArray(n.directBlocks)) })) } ?: JSONObject.NULL)
                                     .put("packs",JSONArray(result.packs.map { p ->
                                         JSONObject().put("index",p.index).put("startBlock",p.startBlock).put("status",p.status)
                                             .put("version",p.version ?: JSONObject.NULL).put("totalBlocks",p.totalBlocks ?: JSONObject.NULL)
@@ -289,13 +294,23 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                             } + standaloneDeleted?.getOrNull()?.candidates.orEmpty().filter(ExtDeletedRecovery::eligible)
                                 .filter { ExtSuperblockInspector.inspect(source,0,count).let { g -> g.checksum=="VALID" && !g.exceedsImage } }
                                 .map { ExtDeletedRecovery.Selection(null,0,count,hash,it) }
-                            Triple(rendered,structured.toString(2),available to recoverable)
+                            fun f2fsSelections(r: F2fsCheckpointInspector.Result?,index: Int?,at: Long,length: Long): List<F2fsDerivedEvidence.Selection> {
+                                if(r?.copiesAgree!=true) return emptyList()
+                                val version=r.packs.firstOrNull { it.index==r.selectedPack }?.version ?: return emptyList()
+                                return r.tables?.nodes.orEmpty().filter(F2fsDerivedEvidence::eligible)
+                                    .map { F2fsDerivedEvidence.Selection(index,at,length,hash,version,it) }
+                            }
+                            val f2fsFiles=findings.flatMap { f -> f2fsSelections(f.f2fsCheckpoint,f.partition.index,f.byteOffset,
+                                (f.partition.lastLba-f.partition.firstLba+1)*selectedSector) }+
+                                f2fsSelections(standaloneF2fs,null,0,count)
+                            Triple(rendered,structured.toString(2),Triple(available,recoverable,f2fsFiles))
                         }
                     }
                     report = output.first
                     json = output.second
                     candidates = output.third.first
                     deletedCandidates = output.third.second
+                    f2fsCandidates = output.third.third
                     imageUri = uri
                     status = "اكتمل الفحص الأولي"
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { status = "تعذر التحليل: " + e.message }
@@ -339,7 +354,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                 val matches = candidates.filter { it.entry.path.contains(query,ignoreCase = true) }
                 Text("النتائج: " + matches.size + " (عرض أول 50)")
                 matches.take(50).forEach { candidate ->
-                    OutlinedButton(onClick = { selected = candidate; selectedDeleted = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { selected = candidate; selectedDeleted = null; selectedF2fs = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
                         Text((if (selected == candidate) "✓ " else "") + (candidate.partitionIndex?.let { "P$it " } ?: "") + candidate.entry.path + " | " + candidate.entry.size + " B")
                     }
                 }
@@ -376,7 +391,7 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                 Text("استرداد محتمل لآثار الحذف",style = MaterialTheme.typography.titleMedium)
                 Text("مرشحات للفحص: " + deletedCandidates.size + " (أول 50). لا يمكن إثبات المحتوى الأصلي؛ تُرفض الكتل المخصصة أو الخرائط غير السليمة.")
                 deletedCandidates.take(50).forEach { candidate ->
-                    OutlinedButton(onClick = { selectedDeleted = candidate; selected = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { selectedDeleted = candidate; selected = null; selectedF2fs = null; derived = null; derivedUri = null },enabled = !busy,modifier = Modifier.fillMaxWidth()) {
                         Text((if(selectedDeleted==candidate) "✓ " else "") + "inode " + candidate.inode.inode + " | " + (candidate.partitionIndex?.let { "P$it" } ?: "RAW") + " | " + candidate.inode.size + " B")
                     }
                 }
@@ -404,6 +419,43 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                             }
                         }
                     },enabled = !busy && authorization.isNotBlank()) { Text("محاولة استرداد المرشح") }
+                }
+            }
+            if(f2fsCandidates.isNotEmpty()) {
+                Text("استخراج مرشحات F2FS المباشرة",style=MaterialTheme.typography.titleMedium)
+                Text("عدد المرشحات: "+f2fsCandidates.size+" (أول 50). حتى 1 MiB، دون إثبات الاسم أو المسار الأصلي.")
+                f2fsCandidates.take(50).forEach { c ->
+                    OutlinedButton(onClick={ selectedF2fs=c; selected=null; selectedDeleted=null; derived=null; derivedUri=null },
+                        enabled=!busy,modifier=Modifier.fillMaxWidth()) {
+                        Text((if(selectedF2fs==c) "✓ " else "")+"NID "+c.node.nid+" | "+c.node.size+" B")
+                    }
+                }
+                selectedF2fs?.let { c ->
+                    Text("SHA-256: "+c.node.directSha256)
+                    OutlinedTextField(value=authorization,onValueChange={ authorization=it.take(512) },
+                        label={ Text("مرجع تصريح الاستخراج") },enabled=!busy,modifier=Modifier.fillMaxWidth())
+                    Button(onClick={
+                        val sourceUri=imageUri
+                        val auth=authorization.trim()
+                        if(sourceUri!=null && auth.isNotEmpty()) {
+                            busy=true; derived=null; derivedUri=null
+                            status="جارٍ التحقق من مرشح F2FS واستخراجه"
+                            scope.launch {
+                                try {
+                                    derived=withContext(Dispatchers.IO) {
+                                        val job=coroutineContext[kotlinx.coroutines.Job]
+                                        val descriptor=requireNotNull(context.contentResolver.openFileDescriptor(sourceUri,"r"))
+                                        android.os.ParcelFileDescriptor.AutoCloseInputStream(descriptor).use { stream ->
+                                            F2fsDerivedEvidence.acquire(archiveRoot,ChannelImageSource(stream.channel),c,auth) { job?.isActive==false }
+                                        }
+                                    }
+                                    status="تم حفظ مرشح F2FS والتحقق من محتواه"
+                                } catch(e: kotlinx.coroutines.CancellationException) { throw e }
+                                catch(e: Exception) { status="تعذر استخراج F2FS: "+e.message }
+                                finally { busy=false }
+                            }
+                        }
+                    },enabled=!busy && authorization.isNotBlank()) { Text("استخراج المرشح والتحقق منه") }
                 }
             }
                 derived?.let { record ->

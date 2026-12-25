@@ -8,7 +8,8 @@ import java.util.concurrent.CancellationException
 object F2fsTableInspector {
     data class Node(val nid: Long,val ino: Long,val block: Long,val version: Int,
         val footerMatches: Boolean,val sitBit: Boolean?,val mode: Int?,val size: Long?,val links: Long?,
-        val natSource: String = "BASE",val sitSource: String = "BASE")
+        val natSource: String = "BASE",val sitSource: String = "BASE",
+        val directSha256: String? = null,val directBlocks: List<Long> = emptyList())
     data class Result(val status: String,val natEntriesScanned: Int=0,val sitEntriesScanned: Int=0,
         val nonzeroNatEntries: Int=0,val invalidNatEntries: Int=0,val sitCountMismatches: Int=0,
         val nodes: List<Node> = emptyList(),val warning: String,
@@ -69,6 +70,11 @@ object F2fsTableInspector {
             val nodes=mutableListOf<Node>()
             val seenBlocks=mutableSetOf<Long>()
             var scanned=0; var nonzero=0; var invalid=0
+            var hashBudget=16L*1024*1024
+            fun allocated(block: Long): Boolean {
+                val (count,map)=sitEntry((block-g.main)/512)
+                return count==map.sumOf { Integer.bitCount(it.toInt() and 255) } && bit(map,(block-g.main)%512)
+            }
             fun inspectNode(nid: Long,ino: Long,block: Long,version: Int,fromJournal: Boolean) {
                 scanned++
                 if(cancelled()) throw CancellationException()
@@ -78,18 +84,26 @@ object F2fsTableInspector {
                     invalid++; return
                 }
                 if(nodes.size>=128) return
-                val node=view(read(block))
+                val rawNode=read(block)
+                val node=view(rawNode)
                 val matches=node.u32(4072)==nid && node.u32(4076)==ino
                 val segment=(block-g.main)/512
                 val (count,map)=sitEntry(segment)
                 val sitBit=if(count==map.sumOf { Integer.bitCount(it.toInt() and 255) }) bit(map,(block-g.main)%512) else null
                 val isInode=matches && nid==ino
+                val direct=if(journal!=null && isInode && sitBit==true && g.blockCount<=limit/4096 &&
+                    node.getLong(16) in 1L..minOf(F2fsDirectFile.MAX_BYTES,hashBudget)) {
+                    try {
+                        F2fsDirectFile.inspect(rawNode,nid,version,block,g,header,::allocated,::read).also { hashBudget-=it.bytes }
+                    } catch(e: CancellationException) { throw e } catch(_: Exception) { null }
+                } else null
                 nodes.add(Node(nid,ino,block,version,matches,sitBit,
                     if(isInode) node.getShort(0).toInt() and 65535 else null,
                     if(isInode) node.getLong(16).takeIf { it>=0 } else null,
                     if(isInode) node.u32(12) else null,
                     if(fromJournal) "JOURNAL" else "BASE",
-                    if(journal?.sit?.containsKey(segment)==true) "JOURNAL" else "BASE"))
+                    if(journal?.sit?.containsKey(segment)==true) "JOURNAL" else "BASE",
+                    direct?.sha256,direct?.blocks ?: emptyList()))
             }
             val pageCount=minOf(8L,natBlocks)
             for(index in 0 until pageCount) {
