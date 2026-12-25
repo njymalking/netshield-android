@@ -22,7 +22,15 @@ case "$SCENARIO:$n" in
   real_failure:1) echo "Test failed"; exit 7 ;;
   cold:1|limited:1|persistent:1|online_failure:1|mirror_failure:1|mirror_limited:1|mixed_failure:1)
     echo "No cached version of junit available for offline mode."; exit 1 ;;
-  cold:2|limited:3|mirror_limited:4) exit 0 ;;
+  plugin_cold:1|plugin_mirror:1|plugin_mirror:2|plugin_missing:1|plugin_missing:2|plugin_missing:3|plugin_mixed:1)
+    echo "Plugin [id: 'test.plugin', version: '1.0'] was not found in any of the following sources:"
+    echo "- Plugin Repositories (could not resolve plugin artifact 'test.plugin:test.plugin.gradle.plugin:1.0')"
+    exit 1 ;;
+  plugin_mixed:2)
+    echo "Plugin [id: 'test.plugin', version: '1.0'] was not found in any of the following sources:"
+    echo "- Plugin Repositories (could not resolve plugin artifact 'test.plugin:test.plugin.gradle.plugin:1.0')"
+    echo "2 tests completed, 1 failed"; exit 9 ;;
+  cold:2|limited:3|mirror_limited:4|plugin_cold:2|plugin_mirror:3) exit 0 ;;
   limited:2|persistent:2|mirror_failure:2|mirror_limited:2)
     echo "https://repo.maven.apache.org/maven2/a Received status code 429 from server: Too Many Requests"; exit 1 ;;
   persistent:3|persistent:4|mirror_limited:3)
@@ -59,3 +67,8 @@ check online_failure 8 2 0
 check mirror_failure 8 3 0
 check mirror_limited 0 4 1
 check mixed_failure 9 2 0
+
+check plugin_cold 0 2 0
+check plugin_mirror 0 3 0
+check plugin_missing 1 3 0
+check plugin_mixed 9 2 0
