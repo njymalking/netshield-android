@@ -121,7 +121,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
         devices.forEach { device ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
-                    Text(device.deviceName)
+                    Text(device.deviceName + " | USB ID: " + (device.deviceId ?: "—"))
                     Text("VID: %04X | PID: %04X".format(device.vendorId, device.productId))
                     Text("MTP/PTP: ${device.possibleMtp} | ADB: ${device.possibleAdb} | USB: ${device.permissionGranted}")
                     Button(enabled = !busy && (device.possibleMtp || device.possibleAdb), onClick = {
@@ -144,7 +144,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                     require(usb.vendorId == source.vendorId && usb.productId == source.productId)
                     val intent = Intent(context.packageName + ".EXTERNAL_USB_PERMISSION").setPackage(context.packageName)
                     manager.requestPermission(usb, PendingIntent.getBroadcast(context, 831, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                    status = "وافق على إذن USB ثم اضغط قراءة وحدات التخزين"
+                    status = "وافق على إذن USB ثم اختر عملية MTP أو ADB المناسبة"
                 }.onFailure { status = it.message.orEmpty() }
             }) { Text("طلب إذن USB") }
             if(source.possibleAdb) {
@@ -153,6 +153,7 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                 Row { Checkbox(labPreparation,{labPreparation=it},enabled=!busy); Text("أوافق على إعداد مفتاح ADB في جهاز مختبري قبل جمع الأدلة") }
                 Button(enabled=labPreparation && !busy,onClick={
                     labPreparation=false
+                    existingAccess=false; initialState=""; acknowledged=false
                     runOperation {
                         status="وافق على مفتاح ADB على الجهاز المختبري إن ظهر طلب المصادقة"
                         withContext(Dispatchers.IO) { NativeAdbUsb.prepareLab(manager,source,true) { cancelled.get() } }

@@ -18,7 +18,7 @@ object NativeAdbUsb {
                             cancelled:()->Boolean,block:(AdbUsbProtocol,String)->T):T {
         require(c.possibleAdb)
         val device=requireNotNull(manager.deviceList[c.deviceName]) { "USB disconnected" }
-        require(device.vendorId==c.vendorId && device.productId==c.productId && manager.hasPermission(device))
+        require(c.deviceId!=null && device.deviceId==c.deviceId && device.vendorId==c.vendorId && device.productId==c.productId && manager.hasPermission(device)) { "USB identity or permission changed; refresh inventory" }
         val serial=requireNotNull(device.serialNumber?.takeIf { it.isNotBlank() }) { "USB serial unavailable" }
         val iface=(0 until device.interfaceCount).map { device.getInterface(it) }.single {
             it.interfaceClass==255 && it.interfaceSubclass==66 && it.interfaceProtocol==1 && it.alternateSetting==0
