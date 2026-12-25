@@ -97,7 +97,7 @@ def acquire(session, root, path, destination, authorization, state, *,
     size = before[0]
     if not 0 < size <= MAX_BYTES:
         raise ValueError("File must be nonempty and at most 512 MiB")
-    if shutil.disk_usage(dest.parent).free < 2 * size + 1024 * 1024:
+    if shutil.disk_usage(dest.parent).free < 3 * size + 1024 * 1024:
         raise ValueError("Insufficient local destination space")
     prehash = session.digest(root, path)
     with tempfile.TemporaryDirectory(prefix=".netshield-adb-", dir=dest.parent) as directory:
