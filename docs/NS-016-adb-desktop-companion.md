@@ -1,0 +1,8 @@
+# Authorized USB ADB companion
+Requires Python 3.11+, official Android platform-tools, an investigator-controlled desktop, and a USB device already authorized for that host. Does not enable debugging, pair, root, install, change source settings or access private application data. Use `adb devices -l` to identify the approved USB serial; the tool requires the `device` state, USB marker and stable transport ID. Example for a known authorized test file:
+
+    python3 tools/acquire_adb.py --serial LAB_SERIAL --approved-root /storage/emulated/0/Documents --file /storage/emulated/0/Documents/test.txt --output evidence.zip --authorization LAB-001 --initial-state "Authorized test device, state recorded" --existing-authorization --acknowledge-live-risk
+
+    python3 tools/verify_acquisition.py evidence.zip
+
+Exact canonical root/file, regular file, bounded 512 MiB, size/mtime/inode and SHA-256 before/after, local readback and exclusive ZIP creation. The fixed remote commands are read-only; a live source may change, and path/stat/hash checks are not an atomic snapshot or hardware write blocker. Requires current platform-tools and Android utilities realpath/stat/sha256sum/head. Transfer verified ZIP to investigator storage and register as a ZIP evidence file using NetShield's existing evidence workflow; local import may wrap it in a separate acquisition archive. The Android UI explains this desktop route; no native phone-to-phone ADB transport yet. Mock tests cover transport identity, scoped paths, source changes, short/oversized copy, content mismatch and archive verification. Physical device validation remains outstanding.
