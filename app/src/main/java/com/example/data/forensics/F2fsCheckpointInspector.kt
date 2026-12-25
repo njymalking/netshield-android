@@ -18,7 +18,7 @@ object F2fsCheckpointInspector {
         val nextNid: Long? = null, val sitBitmapBytes: Long? = null, val natBitmapBytes: Long? = null,
         val warning: String? = null)
     data class Result(val primary: Layout?, val secondary: Layout?, val copiesAgree: Boolean?,
-        val packs: List<Pack>, val selectedPack: Int?, val warnings: List<String>)
+        val packs: List<Pack>, val selectedPack: Int?, val warnings: List<String>, val tables: F2fsTableInspector.Result? = null)
     private fun view(raw: ByteArray) = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
     private fun ByteBuffer.u32(i: Int)=getInt(i).toLong() and 0xffffffffL
     internal fun crc(raw: ByteArray, from: Int=0, until: Int=raw.size, seed: Long=0xf2f52010L): Long {
@@ -125,7 +125,8 @@ object F2fsCheckpointInspector {
             if(flags and 2L!=0L) warnings.add("Orphan inode flag present; orphan entries not interpreted")
             if(flags and 0x100L!=0L) warnings.add("Checkpoint trimmed flag present; not proof of data destruction")
         }
-        warnings.add("Endpoint CRC and counters only; NAT/SIT contents, journals, node ownership and file data not validated")
-        return Result(primary,secondary,agree,listOf(a.first,b.first),selected,warnings)
+        warnings.add("Endpoint CRC and counters only; summary journals, node ownership and file data not validated")
+        val tables=active?.let { F2fsTableInspector.inspect(source,offset,limit,g,it,cancelled) }
+        return Result(primary,secondary,agree,listOf(a.first,b.first),selected,warnings,tables)
     }
 }

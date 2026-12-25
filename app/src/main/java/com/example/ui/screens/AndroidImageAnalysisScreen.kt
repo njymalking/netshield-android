@@ -169,7 +169,17 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                     .put("featureFlags",it.featureFlags).put("superChecksum",it.superChecksum) } ?: JSONObject.NULL
                                 return JSONObject().put("primary",layout(result.primary)).put("secondary",layout(result.secondary))
                                     .put("copiesAgree",result.copiesAgree ?: JSONObject.NULL).put("selectedPack",result.selectedPack ?: JSONObject.NULL)
-                                    .put("warnings",JSONArray(result.warnings)).put("packs",JSONArray(result.packs.map { p ->
+                                    .put("warnings",JSONArray(result.warnings))
+                                    .put("baseTableSample",result.tables?.let { t -> JSONObject()
+                                        .put("status",t.status).put("natEntriesScanned",t.natEntriesScanned)
+                                        .put("sitEntriesScanned",t.sitEntriesScanned).put("nonzeroNatEntries",t.nonzeroNatEntries)
+                                        .put("invalidNatEntries",t.invalidNatEntries).put("sitCountMismatches",t.sitCountMismatches)
+                                        .put("warning",t.warning).put("nodes",JSONArray(t.nodes.map { n -> JSONObject()
+                                            .put("nid",n.nid).put("ino",n.ino).put("block",n.block).put("version",n.version)
+                                            .put("footerMatches",n.footerMatches).put("sitBit",n.sitBit ?: JSONObject.NULL)
+                                            .put("mode",n.mode ?: JSONObject.NULL).put("bytes",n.size ?: JSONObject.NULL)
+                                            .put("links",n.links ?: JSONObject.NULL) })) } ?: JSONObject.NULL)
+                                    .put("packs",JSONArray(result.packs.map { p ->
                                         JSONObject().put("index",p.index).put("startBlock",p.startBlock).put("status",p.status)
                                             .put("version",p.version ?: JSONObject.NULL).put("totalBlocks",p.totalBlocks ?: JSONObject.NULL)
                                             .put("flags",p.flags ?: JSONObject.NULL).put("userBlocks",p.userBlocks ?: JSONObject.NULL)
@@ -184,6 +194,13 @@ fun AndroidImageAnalysisScreen(modifier: Modifier = Modifier, onRegister: (andro
                                 appendLine("Superblock secondary: "+r.secondary)
                                 appendLine("Selected checkpoint: "+(r.selectedPack ?: "—"))
                                 r.packs.forEach { appendLine(it.toString()) }
+                                r.tables?.let { t ->
+                                    appendLine("F2FS — عينة الجداول الأساسية: "+t.status)
+                                    appendLine("NAT: "+t.natEntriesScanned+" | nonzero: "+t.nonzeroNatEntries+" | invalid: "+t.invalidNatEntries)
+                                    appendLine("SIT: "+t.sitEntriesScanned+" | mismatches: "+t.sitCountMismatches)
+                                    t.nodes.forEach { appendLine(it.toString()) }
+                                    appendLine(t.warning)
+                                }
                                 r.warnings.forEach { appendLine("تحذير F2FS: "+it) }
                             }
                             val rendered = buildString {

@@ -29,10 +29,23 @@ class F2fsCheckpointInspectorTest {
                 h.putInt(32,4); h.putInt(132,1); h.putInt(136,4); h.putInt(140,1)
                 h.putInt(144,3); h.putInt(148,1); h.putInt(152,4)
                 h.putInt(156,64); h.putInt(160,64); h.putInt(164,4092)
+                cp[192]=0x80.toByte(); cp[256]=0x80.toByte()
                 h.putInt(4092,F2fsCheckpointInspector.checkpointCrc(cp,4092).toInt())
                 val start=512L+(index-1)*512
                 f.seek(start*4096); f.write(cp); f.seek((start+3)*4096); f.write(cp)
             }
+            val nat=ByteArray(4096); val n=ByteBuffer.wrap(nat).order(ByteOrder.LITTLE_ENDIAN)
+            n.putInt(28,3); n.putInt(32,4096)
+            n.putInt(37,4); n.putInt(41,3000) // invalid main area address
+            f.seek(3072L*4096); f.write(nat)
+            val sit=ByteArray(4096); val bSit=ByteBuffer.wrap(sit).order(ByteOrder.LITTLE_ENDIAN)
+            bSit.putShort(0,1); sit[2]=0x80.toByte()
+            bSit.putShort(74,2) // mismatched count
+            f.seek(2048L*4096); f.write(sit)
+            val node=ByteArray(4096); val nd=ByteBuffer.wrap(node).order(ByteOrder.LITTLE_ENDIAN)
+            nd.putShort(0,0x4000); nd.putInt(12,2); nd.putLong(16,4096)
+            nd.putInt(4072,3); nd.putInt(4076,3)
+            f.seek(4096L*4096); f.write(node)
         }
         return file
     }
@@ -44,6 +57,16 @@ class F2fsCheckpointInspectorTest {
             assertEquals(true,result.copiesAgree); assertEquals(2,result.selectedPack)
             assertEquals("2",result.packs.last().version)
             assertEquals(4096L,result.primary!!.main)
+            val tables=requireNotNull(result.tables)
+            assertEquals("BASE_TABLE_SAMPLE",tables.status)
+            assertEquals(3640,tables.natEntriesScanned)
+            assertEquals(2,tables.nonzeroNatEntries)
+            assertEquals(1,tables.invalidNatEntries)
+            assertEquals(1,tables.sitCountMismatches)
+            val node=tables.nodes.single()
+            assertEquals(3L,node.nid); assertTrue(node.footerMatches)
+            assertEquals(true,node.sitBit); assertEquals(0x4000,node.mode)
+            assertEquals(4096L,node.size)
             assertEquals(before,ImageFingerprint.sha256(source))
         }
         RandomAccessFile(file,"rw").use { f -> f.seek(1027L*4096+200); f.write(1) }
@@ -63,6 +86,21 @@ class F2fsCheckpointInspectorTest {
             val short=F2fsCheckpointInspector.inspect(it,0,8192)
             assertNull(short.selectedPack)
             assertTrue(runCatching { F2fsCheckpointInspector.inspect(it,cancelled={true}) }.exceptionOrNull() is java.util.concurrent.CancellationException)
+        }
+    }
+    @Test fun realF2fsImageWhenFormatterAvailable() {
+        val tool=listOf("/usr/sbin/mkfs.f2fs","/sbin/mkfs.f2fs","/usr/bin/mkfs.f2fs").map { java.io.File(it) }.firstOrNull { it.canExecute() }
+        org.junit.Assume.assumeTrue("Optional local f2fs-tools formatter is not installed",tool!=null)
+        val image=folder.newFile()
+        RandomAccessFile(image,"rw").use { it.setLength(128L*1024*1024) }
+        val process=ProcessBuilder(requireNotNull(tool).absolutePath,"-f",image.absolutePath).redirectErrorStream(true).start()
+        val log=process.inputStream.bufferedReader().readText()
+        assertEquals(log,0,process.waitFor())
+        withImageFile(image) { source ->
+            val before=ImageFingerprint.sha256(source)
+            val result=F2fsCheckpointInspector.inspect(source)
+            assertNotNull(result.warnings.joinToString(),result.primary)
+            assertEquals(before,ImageFingerprint.sha256(source))
         }
     }
     @Test fun crcMatchesIndependentStandardVector() {
