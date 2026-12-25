@@ -153,16 +153,24 @@ object CustodyDocumentExporter {
         try { doc.writeTo(out); return out.toByteArray() } finally { doc.close() }
     }
 
-    internal fun xml(s: String): String = s.filter { it >= ' ' || it == '\n' || it == '\t' || it == '\r' }
-        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    internal fun xml(s: String): String = buildString {
+        var i=0
+        while(i<s.length) {
+            val cp=Character.codePointAt(s,i)
+            if(cp==9 || cp==10 || cp==13 || cp in 0x20..0xd7ff || cp in 0xe000..0xfffd || cp in 0x10000..0x10ffff)
+                appendCodePoint(cp)
+            else append('\uFFFD')
+            i+=Character.charCount(cp)
+        }
+    }.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
     private fun docx(lines: List<String>): ByteArray {
         fun paragraph(line: String, heading: Boolean = false, ltr: Boolean = false): String {
             val size = if (heading) 30 else 22
-            val direction = if (ltr) "<w:bidi w:val=\"0\"/><w:jc w:val=\"right\"/>" else "<w:bidi w:val=\"1\"/><w:jc w:val=\"start\"/>"
+            val direction = if (ltr) "<w:bidi w:val=\"0\"/>" else "<w:bidi w:val=\"1\"/>"
             val emphasis = if (heading) "<w:b/><w:bCs/>" else ""
             val keep = if (heading) "<w:keepNext/>" else ""
-            return """<w:p><w:pPr>$keep<w:spacing w:after="80"/>$direction</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "<w:rtl w:val=\"0\"/>" else "<w:rtl w:val=\"1\"/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
+            return """<w:p><w:pPr>$keep$direction<w:spacing w:after="80"/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/>$emphasis<w:color w:val="15364D"/><w:sz w:val="$size"/><w:szCs w:val="$size"/>${if (ltr) "<w:rtl w:val=\"0\"/>" else "<w:rtl w:val=\"1\"/>"}</w:rPr><w:t xml:space="preserve">${xml(line)}</w:t></w:r></w:p>"""
         }
         val body = buildString {
             var timeline = false
@@ -187,6 +195,7 @@ object CustodyDocumentExporter {
                     val cells = line.split(" | ", limit = 3)
                     append("<w:tr>" + cells.mapIndexed { i, v -> "<w:tc>" + paragraph(v, ltr = i == 1) + "</w:tc>" }.joinToString("") + "</w:tr>")
                 } else if ((line.startsWith("الحدث رقم ") || line.startsWith("القسم رقم "))) {
+                    if(timeline) { append("</w:tbl>"); timeline=false }
                     closeTable()
                     append(paragraph(line, heading = true))
                     append("""<w:tbl><w:tblPr><w:bidiVisual w:val="1"/><w:tblW w:w="5000" w:type="pct"/><w:jc w:val="right"/><w:tblBorders><w:top w:val="single" w:sz="4" w:color="CBD5E1"/><w:left w:val="single" w:sz="4" w:color="CBD5E1"/><w:bottom w:val="single" w:sz="4" w:color="CBD5E1"/><w:right w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideH w:val="single" w:sz="4" w:color="CBD5E1"/><w:insideV w:val="single" w:sz="4" w:color="CBD5E1"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="2500"/><w:gridCol w:w="7300"/></w:tblGrid>""")
@@ -194,8 +203,9 @@ object CustodyDocumentExporter {
                 } else if (inTable && line.contains(": ")) {
                     val label = line.substringBefore(": ")
                     val value = line.substringAfter(": ")
-                    val technical = value.isNotBlank() && value.all { it.code in 32..126 } && (label.contains("بصمة") || label.contains("البصمة") || label.contains("UTC") || label == "القضية" || label == "الدليل")
-                    append("""<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
+                    val technical = value.isNotBlank() && value.all { it.code in 32..126 }
+                    val rowProperties = if (value.length <= 500 && value.count { it == '\n' } <= 4) "<w:trPr><w:cantSplit/></w:trPr>" else ""
+                    append("""<w:tr>$rowProperties<w:tc><w:tcPr><w:tcW w:w="2500" w:type="dxa"/><w:shd w:fill="EAF0F5"/></w:tcPr>${paragraph(label + ":")}</w:tc><w:tc><w:tcPr><w:tcW w:w="7300" w:type="dxa"/></w:tcPr>${paragraph(value, ltr = technical)}</w:tc></w:tr>""")
                 } else {
                     if (timeline) { append("</w:tbl>"); timeline = false }
                     closeTable()

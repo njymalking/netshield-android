@@ -53,6 +53,8 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      // Published beta builds must not expose app-private case/evidence data to run-as.
+      if (providers.gradleProperty("netshieldCiVersion").isPresent) isDebuggable = false
       if (providers.gradleProperty("netshieldParallelBeta").orNull == "true") {
         applicationIdSuffix = ".beta"
         manifestPlaceholders["netshieldInstallLabel"] = "درع الشبكة - Beta"

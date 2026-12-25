@@ -62,7 +62,13 @@ class CustodyPdfDeviceTest {
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             val pixels = IntArray(bitmap.width * bitmap.height)
                             bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
-                            assertTrue("Blank page ${i + 1}", pixels.count { Color.red(it) < 180 && Color.alpha(it) > 0 } > 100)
+                            val bodyPixels=(48 until minOf(792,bitmap.height)).sumOf { y ->
+                                (44 until minOf(551,bitmap.width)).count { x ->
+                                    val pixel=pixels[y*bitmap.width+x]
+                                    Color.red(pixel)<180 && Color.alpha(pixel)>0
+                                }
+                            }
+                            assertTrue("Blank report body on page ${i + 1}",bodyPixels>100)
                         } finally { bitmap.recycle() }
                     }
                 }

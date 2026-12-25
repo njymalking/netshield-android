@@ -90,6 +90,9 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x gradlew
 
+      - name: Verify evidence privacy configuration
+        run: python3 ci/check-evidence-privacy.py
+
       - name: Test CI dependency recovery policy
         run: bash ci/test-gradle-recovery.sh
 
@@ -311,6 +314,9 @@ jobs:
           grep -Fq "package: name='$package' versionCode='$((GITHUB_RUN_NUMBER + 1))'" "$keydir/badging.txt" || {
             echo '::error::Unexpected package or version code'; exit 1;
           }
+          if grep -q "^application-debuggable" "$keydir/badging.txt"; then
+            echo "::error::Published beta APK must not be debuggable"; exit 1
+          fi
           printf 'package=%s\nversionCode=%s\ncertificateSHA256=%s\ncommit=%s\n' \
             "$package" "$((GITHUB_RUN_NUMBER + 1))" "$expected" "$GITHUB_SHA" > signed/BUILD-IDENTITY.txt
           (cd signed && sha256sum app-debug.apk > APK-SHA256.txt)
