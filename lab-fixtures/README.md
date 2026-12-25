@@ -1,0 +1,2 @@
+# NetShield EXT4 lab
+Synthetic metadata fixture, not a real phone image. Download netshield-ext4-lab.zip, extract and select netshield-ext4-lab.img in Android Image Analysis (512-byte sector). Authorization reference LAB-EXT4-001. Six active files, three deleted inode candidates; inode 15 and 16 expected recoverable, inode 18 must be refused due to allocated block. Expected results and hashes inside ZIP. Image SHA-256: bfc0134d548acfb9816493d4c40c8320631c04664b5af0b7f75825f04e7c7e02. ZIP SHA-256: 77b91acc9c839a696b44dbc3a27e286061f3330eb27de0a8daca624d983a01cb.
