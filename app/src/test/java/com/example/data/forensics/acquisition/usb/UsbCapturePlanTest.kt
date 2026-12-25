@@ -39,6 +39,17 @@ class UsbCapturePlanTest {
         assertFalse(plan.full)
     }
 
+    @Test fun customRangeChecksBoundsAndSize() {
+        val plan=UsbCapturePlan.range(medium64,2048,4096)
+        assertEquals(2048L,plan.startLba)
+        assertEquals("RANGE",plan.scope)
+        assertEquals(2L*1024*1024,plan.bytes)
+        assertFalse(plan.full)
+        assertThrows(IllegalArgumentException::class.java) { UsbCapturePlan.range(medium64,medium64.blockCount-1,2) }
+        assertThrows(IllegalArgumentException::class.java) { UsbCapturePlan.range(medium64,1,1048577) }
+        assertThrows(IllegalArgumentException::class.java) { UsbCapturePlan.range(medium64,-1,1) }
+        assertThrows(IllegalArgumentException::class.java) { UsbCapturePlan.create(medium64,UsbCaptureMode.CUSTOM_RANGE) }
+    }
     @Test fun prefixNeverSilentlyBecomesFullImage() {
         val geometry = UsbGeometry(64L * 1024 * 1024 / 512, 512)
         assertThrows(IllegalArgumentException::class.java) {

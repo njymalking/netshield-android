@@ -33,7 +33,9 @@ internal object UsbImagingLab {
         mode: UsbCaptureMode,
         checkActive: () -> Unit,
         onProgress: (AcquisitionProgress) -> Unit,
-        allowLabDetach: Boolean = false
+        allowLabDetach: Boolean = false,
+        customStart: Long = 0L,
+        customBlocks: Long = 0L
     ): UsbLabResult {
         require(authorizedLabMedia)
         check(running.compareAndSet(false, true)) { "Another USB acquisition is running" }
@@ -43,11 +45,12 @@ internal object UsbImagingLab {
             AndroidUsbReadSession.open(app, selected, allowLabDetach).use { source ->
                 checkActive()
                 val capacity = source.sizeBytes
-                val plan = UsbCapturePlan.create(source.geometry, mode)
+                val plan = if(mode == UsbCaptureMode.CUSTOM_RANGE) UsbCapturePlan.range(source.geometry,customStart,customBlocks)
+                    else UsbCapturePlan.create(source.geometry, mode)
                 val scopedSource = object : AcquisitionSource {
-                    override val identity = source.identity + ":startLba=0:blocks=" + plan.blocks
+                    override val identity = source.identity + ":startLba=" + plan.startLba + ":blocks=" + plan.blocks
                     override val sizeBytes = plan.bytes
-                    override fun openRead(): InputStream = source.openPrefix(plan.blocks)
+                    override fun openRead(): InputStream = source.openRange(plan.startLba,plan.blocks)
                 }
                 val root = PrivateSessionPaths.root(app.filesDir, "usb_lab_images")
                 check(root.isDirectory || root.mkdirs()) { "Cannot prepare internal storage" }
@@ -72,7 +75,7 @@ internal object UsbImagingLab {
                 val result = AcquisitionManager().acquire(AcquisitionSession(id), scopedSource, destination,
                     authorizedLabMedia, MAX_BYTES, checkActive, onProgress)
                 val manifest = JSONObject()
-                    .put("schema", "netshield-usb-lab/2")
+                    .put("schema", if(mode==UsbCaptureMode.CUSTOM_RANGE) "netshield-usb-lab/3" else "netshield-usb-lab/2")
                     .put("sessionId", id)
                     .put("sourceIdentity", result.sourceIdentity)
                     .put("vendorId", selected.vendorId)
@@ -81,8 +84,8 @@ internal object UsbImagingLab {
                     .put("blockSize", source.geometry.blockSize)
                     .put("blockCount", source.geometry.blockCount)
                     .put("sourceCapacityBytes", capacity)
-                    .put("captureScope", if (plan.full) "FULL" else "PREFIX")
-                    .put("startLba", 0)
+                    .put("captureScope", plan.scope)
+                    .put("startLba", plan.startLba)
                     .put("capturedBlockCount", plan.blocks)
                     .put("expectedBytes", plan.bytes)
                     .put("bytesWritten", result.bytesWritten)
@@ -114,7 +117,7 @@ internal object UsbImagingLab {
                     image.renameTo(partial) // Best effort; a lone image is not a verified session.
                     throw IOException("Manifest finalization failed")
                 }
-                return UsbLabResult(true, "${if (plan.full) "صورة كاملة متحققة" else "صورة جزئية متحققة للنطاق فقط"}: $id/${plan.filename}\n${result.bytesWritten} / $capacity B من الوسيط\nLBA 0..${plan.blocks - 1}\nSHA-256: ${result.verifiedSha256}")
+                return UsbLabResult(true, "${if (plan.full) "صورة كاملة متحققة" else "صورة جزئية متحققة للنطاق فقط"}: $id/${plan.filename}\n${result.bytesWritten} / $capacity B من الوسيط\nLBA ${plan.startLba}..${plan.startLba+plan.blocks-1}\nSHA-256: ${result.verifiedSha256}")
             }
         } finally {
             running.set(false)

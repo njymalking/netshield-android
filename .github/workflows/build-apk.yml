@@ -102,6 +102,9 @@ jobs:
       - name: Test independent acquisition verification
         run: python3 -m unittest discover -s tools -p test_verify_acquisition.py -v
 
+      - name: Test independent USB image verification
+        run: python3 -m unittest discover -s tools -p test_verify_usb_image.py -v
+
       - name: Test authorized USB ADB companion
         run: python3 -m unittest discover -s tools -p test_acquire_adb.py -v
 

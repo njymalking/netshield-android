@@ -10,6 +10,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -57,6 +58,8 @@ internal fun UsbImagingLabCard() {
     var allowLabDetach by remember { mutableStateOf(false) }
     var unmountedConfirmed by remember { mutableStateOf(false) }
     var mode by remember { mutableStateOf(UsbCaptureMode.PREFIX_64_MIB) }
+    var customStart by remember { mutableStateOf("0") }
+    var customBlocks by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     val cancel = remember { AtomicBoolean(false) }
@@ -86,7 +89,7 @@ internal fun UsbImagingLabCard() {
     Card(modifier = Modifier.fillMaxWidth().testTag("usb_imaging_lab_card")) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("تصوير USB — مختبر تجريبي", style = MaterialTheme.typography.titleMedium)
-            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة. تصوير كامل حتى 128 GiB بشرط توفر المساحة، أو نطاق جزئي يبدأ من القطاع صفر. التصدير متاح من مكتبة الصور، والاستئناف غير متاح حالياً.",
+            Text("للوسائط الاختبارية المملوكة أو المصرح بها فقط. لا تستخدم أدلة حقيقية قبل اختبار الأداة ومانع الكتابة المادي. الحفظ في مساحة التطبيق الداخلية الخاصة. تصوير كامل حتى 128 GiB بشرط توفر المساحة، أو نطاق جزئي محدد بالقطاعات. التصدير متاح من مكتبة الصور، والاستئناف غير متاح حالياً.",
                 style = MaterialTheme.typography.bodySmall)
             Text("لا تخرج من هذه الشاشة أثناء العمل؛ الإلغاء تعاوني وقد يتأخر حتى انتهاء طلب USB.",
                 style = MaterialTheme.typography.bodySmall)
@@ -94,10 +97,21 @@ internal fun UsbImagingLabCard() {
             UsbCaptureMode.entries.forEach { option ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = mode == option, enabled = !busy, onClick = { mode = option; authorized = false })
-                    Text(if (option.prefixBytes == null) "الوسيط بالكامل (حتى 128 GiB)" else
-                        "أول ${option.prefixBytes / (1024 * 1024)} MiB فقط — جزئي")
+                    Text(when(option) {
+                        UsbCaptureMode.FULL -> "الوسيط بالكامل (حتى 128 GiB)"
+                        UsbCaptureMode.CUSTOM_RANGE -> "نطاق LBA مخصص (حتى 512 MiB)"
+                        else -> "أول ${requireNotNull(option.prefixBytes) / (1024 * 1024)} MiB فقط — جزئي"
+                    })
                 }
             }
+            if(mode==UsbCaptureMode.CUSTOM_RANGE) {
+                OutlinedTextField(value=customStart,onValueChange={ customStart=it.take(12); authorized=false },enabled=!busy,
+                    label={ Text("قطاع البداية LBA") },singleLine=true,modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(value=customBlocks,onValueChange={ customBlocks=it.take(12); authorized=false },enabled=!busy,
+                    label={ Text("عدد القطاعات") },singleLine=true,modifier=Modifier.fillMaxWidth())
+                Text("النطاق يُفحص وفق حجم القطاع الفعلي عند فتح الوسيط. ليس صورة كاملة؛ تبدأ الصورة الناتجة من القطاع المحدد.")
+            }
+            val rangeValid=mode!=UsbCaptureMode.CUSTOM_RANGE || (customStart.toLongOrNull()?.let { it>=0 }==true && customBlocks.toLongOrNull()?.let { it>0 }==true)
             Text("المساحة المتاحة: ${android.os.StatFs(context.filesDir.absolutePath).availableBytes / (1024 * 1024)} MiB. احتياطي 256 MiB.", style = MaterialTheme.typography.bodySmall)
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = authorized, onCheckedChange = { authorized = it }, enabled = !busy)
@@ -124,11 +138,13 @@ internal fun UsbImagingLabCard() {
             if (candidates.isEmpty()) Text("امنح إذن USB للوسيط من بطاقة الاكتشاف أولاً.")
             candidates.forEach { device ->
                 OutlinedButton(
-                    enabled = authorized && !busy && (!allowLabDetach || unmountedConfirmed),
+                    enabled = authorized && rangeValid && !busy && (!allowLabDetach || unmountedConfirmed),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         if (busy || !authorized || (allowLabDetach && !unmountedConfirmed)) return@OutlinedButton
                         val chosenMode = mode
+                        val chosenStart = customStart.toLongOrNull() ?: 0L
+                        val chosenBlocks = customBlocks.toLongOrNull() ?: 0L
                         val chosenDetach = allowLabDetach
                         allowLabDetach = false
                         unmountedConfirmed = false
@@ -152,7 +168,7 @@ internal fun UsbImagingLabCard() {
                                             progressFlow.value = update
                                             lastUpdate = now
                                         }
-                                    }, allowLabDetach = chosenDetach)
+                                    }, allowLabDetach = chosenDetach, customStart=chosenStart, customBlocks=chosenBlocks)
                                 }
                                 message = result.message
                             } catch (e: CancellationException) {

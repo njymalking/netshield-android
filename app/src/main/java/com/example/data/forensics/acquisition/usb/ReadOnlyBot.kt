@@ -74,10 +74,11 @@ internal class ReadOnlyBot(private val transport: BotReadTransport) {
 internal class UsbReadStream(
     private val bot: ReadOnlyBot,
     private val geometry: UsbGeometry,
-    private val endExclusive: Long = geometry.blockCount
+    private val endExclusive: Long = geometry.blockCount,
+    private val startLba: Long = 0L
 ) : InputStream() {
-    init { require(endExclusive in 1..geometry.blockCount) }
-    private var lba = 0L
+    init { require(startLba in 0 until geometry.blockCount && endExclusive in (startLba+1)..geometry.blockCount) }
+    private var lba = startLba
     private var data = ByteArray(0)
     private var position = 0
     private var closed = false

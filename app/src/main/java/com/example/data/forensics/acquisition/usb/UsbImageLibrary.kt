@@ -24,7 +24,9 @@ internal data class SavedUsbImage(
     val full: Boolean = true,
     val sourceCapacity: Long? = null,
     val filename: String = "image.img",
-    val capturedBlocks: Long? = null
+    val capturedBlocks: Long? = null,
+    val startLba: Long = 0L,
+    val captureScope: String = if(full) "FULL" else "PREFIX"
 )
 
 /** Reads only the app-owned lab session directory; never deletes or modifies the source image. */
@@ -62,14 +64,18 @@ internal class UsbImageLibrary(private val context: Context) {
         val partial = File(dir, "$name.part")
         val capacity = if (legacy) size else m?.optLong("sourceCapacityBytes", -1) ?: -1
         val blocks = m?.optLong("capturedBlockCount", -1) ?: -1
+        val start = if(legacy) 0L else m?.optLong("startLba",-1) ?: -1
+        val scope = if(legacy) "FULL" else m?.optString("captureScope").orEmpty()
         val validScope = if (legacy) size in 1L..(8L * 1024 * 1024 * 1024) else runCatching {
-            require(m != null && m.getString("schema") == "netshield-usb-lab/2")
+            require(m != null && m.getString("schema") in setOf("netshield-usb-lab/2","netshield-usb-lab/3"))
             val geometry = UsbGeometry(m.getLong("blockCount"), m.getInt("blockSize"))
-            val plan = UsbCapturePlan(geometry, blocks)
-            require(m.getLong("startLba") == 0L && capacity == geometry.sizeBytes && size == plan.bytes)
-            require(m.getString("captureScope") == (if (plan.full) "FULL" else "PREFIX"))
+            val plan = UsbCapturePlan(geometry, blocks,start)
+            require(capacity == geometry.sizeBytes && size == plan.bytes)
+            require(scope == plan.scope)
             require(plan.filename == name)
-            require(plan.full || UsbCaptureMode.entries.any { it.prefixBytes == size })
+            if(m.getString("schema")=="netshield-usb-lab/2") {
+                require(start==0L && (plan.full || UsbCaptureMode.entries.any { it.prefixBytes == size }))
+            } else UsbCapturePlan.range(geometry,start,blocks)
             true
         }.getOrDefault(false)
         val eligible = m != null && validScope &&
@@ -81,7 +87,7 @@ internal class UsbImageLibrary(private val context: Context) {
             dir.list()?.toSet() == setOf(name, "manifest.json")
         return SavedUsbImage(id, if (size >= 0) size else maxOf(img.length(), partial.length()), sha,
             if (eligible) "RECORDED_COMPLETE" else "INCOMPLETE_OR_INVALID", eligible, full,
-            capacity.takeIf { it > 0 }, name, blocks.takeIf { it > 0 })
+            capacity.takeIf { it > 0 }, name, blocks.takeIf { it > 0 }, start.coerceAtLeast(0), scope)
     }
 
     fun verify(id: String, checkActive: () -> Unit): String {
@@ -107,7 +113,7 @@ internal class UsbImageLibrary(private val context: Context) {
         val hash = java.security.MessageDigest.getInstance("SHA-256").digest(raw)
             .joinToString("") { "%02x".format(it) }
         return VerifiedSessionManifest(raw.size.toLong(), hash, s.size, 1, s.full, 0, imageHash,
-            "captureScope=${if (s.full) "FULL" else "PREFIX"}; sourceCapacityBytes=${s.sourceCapacity}; startLba=0; capturedBlockCount=${s.capturedBlocks ?: "legacy"}")
+            "captureScope=${s.captureScope}; sourceCapacityBytes=${s.sourceCapacity}; startLba=${s.startLba}; capturedBlockCount=${s.capturedBlocks ?: "legacy"}")
     }
 
     /** Restrict to Android's built-in primary shared storage, never removable USB.
@@ -124,7 +130,7 @@ internal class UsbImageLibrary(private val context: Context) {
         require(free >= s.size + 64L * 1024 * 1024) { "Insufficient primary storage for a separate export copy" }
         val originalSha = verify(id, checkActive)
         val dir = DocumentsContract.buildDocumentUriUsingTree(tree, treeId)
-        val name = (if (s.full) "NetShield-Full-" else "NetShield-Prefix-") + UUID.randomUUID().toString()
+        val name = (if (s.full) "NetShield-Full-" else "NetShield-Range-") + UUID.randomUUID().toString()
         val folder = DocumentsContract.createDocument(resolver, dir, DocumentsContract.Document.MIME_TYPE_DIR, name)
             ?: throw IOException("Cannot create new export folder")
         fun requireName(uri: Uri, expected: String) {
@@ -159,8 +165,8 @@ internal class UsbImageLibrary(private val context: Context) {
         val metadata = JSONObject().put("schema", "netshield-segmented-image/1")
             .put("sessionId", id).put("exportedAtEpochMs", System.currentTimeMillis())
             .put("size", result.size).put("sha256", result.sha256)
-            .put("captureScope", if (s.full) "FULL" else "PREFIX")
-            .put("sourceCapacityBytes", s.sourceCapacity ?: JSONObject.NULL).put("startLba", 0)
+            .put("captureScope", s.captureScope)
+            .put("sourceCapacityBytes", s.sourceCapacity ?: JSONObject.NULL).put("startLba", s.startLba)
             .put("segments", segments).put("originalManifest", manifest(id))
             .put("labOnly", true).toString(2).toByteArray(Charsets.UTF_8)
         // Manifest is created last. Its existence alone is not proof of completeness.

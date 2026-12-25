@@ -106,7 +106,7 @@ internal fun UsbImageLibraryCard() {
                 if (s.eligible) {
                     Text(if (s.full) "صورة كاملة للوسيط حسب السجل" else "صورة جزئية مقصودة — ليست صورة كاملة")
                     s.sourceCapacity?.let { Text("حجم الوسيط: $it B") }
-                    s.capturedBlocks?.let { Text("LBA 0..${it - 1}") }
+                    s.capturedBlocks?.let { Text("LBA ${s.startLba}..${s.startLba+it-1}") }
                     Text("تحتاج إعادة تحقق")
                 } else Text("ناقصة أو غير متسقة — التصدير غير متاح")
                 s.sha256?.let { Text("SHA-256: $it", style = MaterialTheme.typography.bodySmall) }
