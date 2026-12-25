@@ -96,6 +96,7 @@ object F2fsCheckpointInspector {
                 require(tail.getLong(0)==version) { "Checkpoint endpoint versions disagree" }
                 require((132..164 step 4).all { tail.u32(it)==h.u32(it) } &&
                     tail.getLong(8)==h.getLong(8) && tail.getLong(16)==h.getLong(16)) { "Checkpoint endpoint metadata disagree" }
+                require((24..128 step 4).all { tail.u32(it)==h.u32(it) }) { "Checkpoint endpoint segment state disagrees" }
                 val users=h.getLong(8); val valid=h.getLong(16)
                 val free=h.u32(32); val nodes=h.u32(144); val inodes=h.u32(148)
                 require(users>0 && users<=g.mainSegments*512 && valid in 0..users &&
@@ -106,7 +107,11 @@ object F2fsCheckpointInspector {
                 val crcAt=h.u32(164)
                 val flags=h.u32(132)
                 if(flags and 0x400L==0L) {
-                    if(g.checkpointPayload==0L) require(sitBytes+natBytes<=crcAt-192)
+                    if(g.checkpointPayload==0L) {
+                        require(sitBytes+natBytes<=crcAt-192)
+                        val end=192+(sitBytes+natBytes).toInt()
+                        require(h.array().copyOfRange(192,end).contentEquals(tail.array().copyOfRange(192,end))) { "Checkpoint version maps disagree" }
+                    }
                     else require(natBytes<=crcAt-192 && sitBytes<=g.checkpointPayload*4096)
                 } else {
                     require(crcAt==192L && sitBytes+natBytes<=(1+g.checkpointPayload)*4096-196)
@@ -135,7 +140,7 @@ object F2fsCheckpointInspector {
             if(flags and 2L!=0L) warnings.add("Orphan inode flag present; orphan entries not interpreted")
             if(flags and 0x100L!=0L) warnings.add("Checkpoint trimmed flag present; not proof of data destruction")
         }
-        warnings.add("Endpoint CRC and counters only; summary journals, node ownership and file data not validated")
+        warnings.add("Checkpoint endpoints and bounded table sample; not a full consistency check or authenticated metadata")
         val tables=active?.let { F2fsTableInspector.inspect(source,offset,limit,g,it,cancelled) }
         return Result(primary,secondary,agree,listOf(a.first,b.first),selected,warnings,tables)
     }

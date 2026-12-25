@@ -87,6 +87,21 @@ class F2fsDerivedEvidenceTest {
             assertEquals(before,ImageFingerprint.sha256(source))
         }
     }
+    @Test fun mismatchedVersionBitmapWithValidCrcRejected() {
+        val image=fixture()
+        RandomAccessFile(image,"rw").use { f ->
+            val tail=ByteArray(4096)
+            f.seek(1029L*4096); f.readFully(tail)
+            tail[192]=0x80.toByte()
+            view(tail).putInt(4092,F2fsCheckpointInspector.checkpointCrc(tail,4092).toInt())
+            f.seek(1029L*4096); f.write(tail)
+        }
+        withImageFile(image) {
+            val r=F2fsCheckpointInspector.inspect(it)
+            assertEquals(1,r.selectedPack)
+            assertEquals("UNAVAILABLE_OR_INVALID",r.packs.last().status)
+        }
+    }
     @Test fun mismatchedCheckpointEndpointWithValidCrcRejected() {
         val image=fixture()
         RandomAccessFile(image,"rw").use { f ->

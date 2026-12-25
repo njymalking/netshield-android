@@ -3,6 +3,7 @@
 import hashlib
 import json
 import pathlib
+import os
 import shutil
 import subprocess
 import sys
@@ -42,7 +43,7 @@ for name, data in [("valid.zip", payload), ("tampered.zip", b"X" + payload[1:])]
         archive.writestr("hello.txt", data)
         archive.writestr("manifest.json", json.dumps(manifest))
 
-# Use a real formatter when already installed; never install tools or mount a volume.
+# CI requires both formatters; local runs may report unavailable tools. Never mount a volume.
 status = []
 for name, size, command in [
     ("reference-ext4.img", 16 * 1024 * 1024, ["mkfs.ext4", "-F", "-L", "NS_EXT4"]),
@@ -50,6 +51,8 @@ for name, size, command in [
 ]:
     tool = shutil.which(command[0])
     if not tool:
+        if os.environ.get("CI") == "true":
+            raise RuntimeError(f"Required formatter missing: {command[0]}")
         status.append(f"{name}: formatter unavailable; manual reference image required")
         continue
     path = root / name
@@ -58,6 +61,8 @@ for name, size, command in [
     result = subprocess.run([tool, *command[1:], str(path)], capture_output=True, text=True)
     if result.returncode:
         path.unlink()
+        if os.environ.get("CI") == "true":
+            raise RuntimeError(f"Fixture formatter failed: {command[0]}: {result.stderr}")
         status.append(f"{name}: formatter failed; manual reference image required")
     else:
         status.append(f"{name}: generated, not yet tested on Android")
