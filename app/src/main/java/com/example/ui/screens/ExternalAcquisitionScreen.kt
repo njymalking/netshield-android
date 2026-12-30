@@ -55,13 +55,13 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
     fun policy(source: ExternalUsbInventory.Candidate, bytes: Long?) =
         ExternalAcquisitionPolicy.Context(authorization.trim(), source.deviceName,
             initialState.isNotBlank(), true, context.filesDir.usableSpace, bytes, existingAccess, acknowledged)
-    fun runOperation(block: suspend () -> Unit) {
+    fun runOperation(stage:String = "", block: suspend () -> Unit) {
         if (busy) return
         busy = true; status = ""; cancelled.set(false); progress = 0; expected = 0
         scope.launch {
             try { block() }
             catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (e: Exception) { status = e.message ?: "تعذر تنفيذ العملية" }
+            catch (e: Exception) { status = stage + (e.message ?: "تعذر تنفيذ العملية") }
             finally { busy = false }
         }
     }
@@ -160,18 +160,19 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                 Button(enabled=labPreparation && !busy,onClick={
                     labPreparation=false
                     existingAccess=false; initialState=""; acknowledged=false
-                    runOperation {
+                    adbEntries=emptyList(); adbDirectory=""; adbPath=""
+                    runOperation("تهيئة ADB • ") {
                         status="وافق على مفتاح ADB على الجهاز المختبري إن ظهر طلب المصادقة"
                         withContext(Dispatchers.IO) { NativeAdbUsb.prepareLab(manager,source,true) { cancelled.get() } }
                         status="تم الاتصال المختبري؛ لم تُقرأ ملفات. سجل حالة المصدر الجديدة قبل الاكتساب."
                         existingAccess=false; initialState=""
                     }
                 }) { Text("تهيئة مفتاح المختبر فقط") }
-                OutlinedTextField(adbRoot,{adbRoot=it.take(1024); adbDirectory=""; adbEntries=emptyList(); adbPath=""},enabled=!busy,label={Text("المجلد المشترك المصرح")},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(adbRoot,{adbRoot=it.take(1024); adbDirectory=""; adbEntries=emptyList(); adbPath=""},enabled=!busy,textStyle=LocalTextStyle.current.copy(textDirection=androidx.compose.ui.text.style.TextDirection.Ltr),label={Text("المجلد المشترك المصرح")},modifier=Modifier.fillMaxWidth())
                 fun browse(path:String) {
                     val root=adbRoot.trim(); val auth=authorization.trim(); val state=initialState
-                    adbEntries=emptyList(); adbPath=""
-                    runOperation {
+                    adbEntries=emptyList(); adbDirectory=""; adbPath=""
+                    runOperation("استعراض المجلد • ") {
                         val result=withContext(Dispatchers.IO) {
                             val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                             NativeAdbUsb.listDirectory(manager,source,root,path,auth,state,true,true) { cancelled.get() || job?.isActive==false }
@@ -190,10 +191,10 @@ fun ExternalAcquisitionScreen(modifier: Modifier = Modifier, onRegisterExport: (
                         }
                     }
                 }
-                OutlinedTextField(adbPath,{adbPath=it.take(1024)},enabled=!busy,label={Text("المسار الكامل للملف")},modifier=Modifier.fillMaxWidth())
+                OutlinedTextField(adbPath,{adbPath=it.take(1024)},enabled=!busy,textStyle=LocalTextStyle.current.copy(textDirection=androidx.compose.ui.text.style.TextDirection.Ltr),label={Text("المسار الكامل للملف")},modifier=Modifier.fillMaxWidth())
                 Button(enabled=ready && !busy && adbPath.isNotBlank(),onClick={
                     val auth=authorization.trim(); val state=initialState; val r=adbRoot.trim(); val p=adbPath.trim()
-                    runOperation {
+                    runOperation("قراءة الملف • ") {
                         val record=withContext(Dispatchers.IO) {
                             val job=kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
                             NativeAdbUsb.acquire(manager,source,archiveRoot,r,p,auth,state,true,true,{cancelled.get() || job?.isActive==false}) { n,total -> progress=n; expected=total }

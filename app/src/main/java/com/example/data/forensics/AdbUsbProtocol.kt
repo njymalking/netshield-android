@@ -44,25 +44,50 @@ internal class AdbUsbProtocol(private val wire: Wire, private val cancelled: ()-
         require(data.size==n && checksum(data)==sum) { "ADB payload checksum mismatch" }
         return Packet(c,a,b,data)
     }
+    // ADB protocol.txt: never echo a peer close. A late empty control
+    // frame cannot authenticate a session or acknowledge a new channel.
+    private var lateControls=0
+    private fun receiveFor(local:Int=0):Packet {
+        while(true) {
+            val p=receive()
+            val control=p.command==CLSE || (p.command==OKAY && p.a!=0)
+            val obsolete=p.b>0 && (local==0 || p.b<local)
+            if(!control || !obsolete || p.data.isNotEmpty()) return p
+            require(++lateControls<=4) { "ADB: تكررت ردود قنوات مغلقة. أعد توصيل جهاز الاختبار" }
+        }
+    }
+
+    private fun Packet.summary():String {
+        val type=when(command) {
+            AUTH -> "AUTH"
+            CNXN -> "CNXN"
+            OKAY -> "OKAY"
+            CLSE -> "CLSE"
+            WRTE -> "WRTE"
+            else -> "UNKNOWN"
+        }
+        return "[$type a=$a b=$b bytes=${data.size}]"
+    }
+
     fun connect(sign:(ByteArray)->ByteArray, enrollmentPublicKey: ByteArray?=null) {
         check(!connected)
         send(CNXN,VERSION,MAX,"host::features=shell_v2;\u0000".toByteArray())
-        val first=receive()
+        val first=receiveFor()
         require(first.command==AUTH && first.a==1 && first.b==0 && first.data.size==20) {
-            "An authenticated USB ADB challenge is required"
+            "ADB: لم يصل تحدي مصادقة صالح. أوقف الاتصال ${first.summary()}"
         }
         val signature=sign(first.data)
         require(signature.size==256)
         send(AUTH,2,0,signature)
-        var reply=receive()
+        var reply=receiveFor()
         if(reply.command==AUTH) {
             require(reply.a==1 && reply.b==0 && reply.data.size==20 && enrollmentPublicKey!=null) {
                 "ADB key is not preauthorized; prepare the lab device separately"
             }
             send(AUTH,3,0,enrollmentPublicKey)
-            reply=receive()
+            reply=receiveFor()
         }
-        require(reply.command==CNXN && reply.a>=VERSION && reply.b>=MAX) { "ADB authentication failed" }
+        require(reply.command==CNXN && reply.a>=VERSION && reply.b>=MAX) { "ADB: فشل تأكيد المصادقة ${reply.summary()}" }
         val banner=reply.data.toString(Charsets.UTF_8).trimEnd('\u0000')
         require(banner.startsWith("device::") && banner.substringAfter("features=","").split(',', ';').contains("shell_v2")) {
             "Only Android device with shell_v2 is supported"
@@ -77,8 +102,13 @@ internal class AdbUsbProtocol(private val wire: Wire, private val cancelled: ()-
         require(service.size<=MAX)
         val local=++nextId
         send(OPEN,local,0,service)
-        val ready=receive()
-        require(ready.command==OKAY && ready.a!=0 && ready.b==local && ready.data.isEmpty()) { "ADB service rejected" }
+        val ready=receiveFor(local)
+        require(ready.command!=CLSE || ready.b!=local) {
+            "ADB: أغلق الجهاز القناة عند فتح الخدمة ${ready.summary()}"
+        }
+        require(ready.command==OKAY && ready.a!=0 && ready.b==local && ready.data.isEmpty()) {
+            "ADB: رد فتح الخدمة غير متوقع [local=$local] ${ready.summary()}"
+        }
         val remote=ready.a
         var buffer=byteArrayOf(); var pos=0; var ended=false
         val stream=object: InputStream() {
@@ -90,11 +120,11 @@ internal class AdbUsbProtocol(private val wire: Wire, private val cancelled: ()-
                 if(len==0) return 0
                 if(ended) return -1
                 if(pos==buffer.size) {
-                    val p=receive()
+                    val p=receiveFor(local)
                     require(p.a==remote && p.b==local) { "ADB channel identity mismatch" }
                     if(p.command==CLSE) {
                         require(p.data.isEmpty())
-                        ended=true; send(CLSE,local,remote); return -1
+                        ended=true; return -1
                     }
                     require(p.command==WRTE && p.data.isNotEmpty()) { "Unexpected ADB stream packet" }
                     buffer=p.data; pos=0
