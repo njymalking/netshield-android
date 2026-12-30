@@ -1,0 +1,24 @@
+name: Publish verified ADB Lab 127 APK
+on:
+  push:
+    branches: ['downloads/adb-lab-127']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'njymalking/netshield-android'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: lab-download
+      - name: Verify and attach the unchanged lab build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          cat lab-download/part0 lab-download/part11 > NetShield_ADB_Lab_127.apk
+          echo 'f15dd9a59808022d036f0ec389cb829cfc51edf8bee0df803d132d4c0aa8ee86  NetShield_ADB_Lab_127.apk' | sha256sum -c -
+          gh release create adb-lab-127 NetShield_ADB_Lab_127.apk --target 2dde549131192ea735595caeb9f42ce1961d423f --prerelease --title "NetShield ADB Lab 127" --notes "Standalone lab build for authorized device testing. Separate application ID com.aistudio.netshield.kqzrmx.adblab127 and test signing key. SHA-256 f15dd9a59808022d036f0ec389cb829cfc51edf8bee0df803d132d4c0aa8ee86"
