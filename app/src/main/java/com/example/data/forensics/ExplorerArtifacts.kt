@@ -28,7 +28,11 @@ internal object ExplorerArtifacts {
             name.substringAfterLast('.') in imageExtensions -> {
                 val exif = ExifInterface(bytes.inputStream())
                 val fields = listOf("Make","Model","DateTimeOriginal","ExposureTime","FNumber","FocalLength","Orientation","Software")
-                    .mapNotNull { tag -> exif.getAttribute(tag)?.take(128)?.let { "$tag: $it" } }.toMutableList()
+                    .mapNotNull { tag ->
+                        val value = exif.getAttribute(tag)?.trim()?.take(128)
+                        if (value.isNullOrEmpty() || (tag=="Orientation" && value.toIntOrNull() !in 1..8)) null
+                        else "$tag: $value"
+                    }.toMutableList()
                 val coords = FloatArray(2)
                 if (exif.getLatLong(coords)) fields.add("GPS: ${coords[0]}, ${coords[1]}")
                 if (fields.isEmpty()) emptyList() else listOf(Trace("EXIF",path,fields.joinToString("\n")))

@@ -61,6 +61,14 @@ class ExplorerAndroidTest {
         assertTrue(rows.all { it.utc=="2024-01-01T00:00:00Z" })
     }
 
+    @Test fun exifOmitsSyntheticUndefinedOrientation() {
+        val hex = "ffd8ffe1002845786966000049492a000800000001000f010200060000001a0000000000000044656d6f5800ffd9"
+        val jpg = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val row = ExplorerArtifacts.parse(context,"ZIP/camera.jpg",jpg).single()
+        assertTrue("DemoX" in row.detail)
+        assertFalse("Orientation" in row.detail)
+    }
+
     @Test fun imageScopedArchiveScan() {
         val f=File.createTempFile("sample-",".zip",context.cacheDir)
         try {
