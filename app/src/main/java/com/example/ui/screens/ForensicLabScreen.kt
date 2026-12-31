@@ -81,6 +81,7 @@ import java.util.Locale
 
 private enum class LabSection(val labelAr: String) {
     ACQUIRE("الاستحواذ"),
+    EXPLORER("مستكشف الأدلة"),
     ZIP("حاوية ZIP"),
     PARTITIONS("الأقسام والأنظمة"),
     DEEP("الملفات والمحذوفات"),
@@ -229,7 +230,7 @@ fun ForensicLabScreen(
             ) {
                 LabSection.entries.forEach { sec ->
                     val label = when (sec) {
-                        LabSection.ACQUIRE -> sec.labelAr
+                        LabSection.ACQUIRE, LabSection.EXPLORER -> sec.labelAr
                         LabSection.ZIP -> uiState.zipReport?.let {
                             "${sec.labelAr} (${it.entries.size})"
                         } ?: sec.labelAr
@@ -281,6 +282,14 @@ fun ForensicLabScreen(
                 onAnalyzeArchiveUri = { uri -> onAnalyzeUri(uri, sectorSize) },
                 onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
             )
+        } else if (activeSection == LabSection.EXPLORER) {
+            item {
+                if (report == null || currentUri == null || uiState.isAnalyzingImage) {
+                    Text("اختر صورة وانتظر انتهاء التحليل.")
+                } else androidx.compose.runtime.key(currentUri,report,uiState.zipReport) {
+                    ExplorerPanel(currentUri,report,uiState.zipReport)
+                }
+            }
         } else if (activeSection == LabSection.ZIP) {
             zipContainerSectionItems(
                 report = uiState.zipReport,
@@ -578,7 +587,7 @@ fun ForensicLabScreen(
                     }
                 }
 
-                LabSection.ACQUIRE, LabSection.ZIP, LabSection.DEEP, LabSection.CORRELATION -> Unit
+                LabSection.EXPLORER, LabSection.ACQUIRE, LabSection.ZIP, LabSection.DEEP, LabSection.CORRELATION -> Unit
             }
         }
 

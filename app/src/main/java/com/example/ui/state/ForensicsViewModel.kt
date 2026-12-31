@@ -626,7 +626,13 @@ class ForensicsViewModel(application: Application) : AndroidViewModel(applicatio
         runCatching {
             ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        _uiState.update { it.copy(isAnalyzingImage = true, error = null) }
+        // Never leave an earlier image visible after a failed source change.
+        _uiState.update { it.copy(
+            isAnalyzingImage = true, error = null, activeImageUri = null,
+            diskReport = null, deepReport = null, fat32ForensicReport = null,
+            exFatForensicReport = null, ntfsRecoveryReport = null, zipReport = null,
+            inspectedFile = null, hexLines = emptyList(), correlationReport = null
+        ) }
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 DiskImageAnalyzer.openSeekableReader(ctx, uri).map { reader ->

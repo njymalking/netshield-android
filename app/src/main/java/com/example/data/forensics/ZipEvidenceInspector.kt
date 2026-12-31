@@ -88,7 +88,14 @@ object ZipEvidenceInspector {
     fun inspectStream(rawStream: InputStream): ZipContainerReport =
         inspectBounded(rawStream, MAX_ENTRIES, MAX_ENTRY_HASH_BYTES, MAX_TOTAL_HASH_BYTES)
 
-    internal fun inspectBounded(rawStream: InputStream, maxFiles: Int, maxEntry: Long, maxTotal: Long): ZipContainerReport {
+    internal fun inspectSelected(input: InputStream, select: (String) -> Boolean,
+        onContent: (String, ByteArray?) -> Unit) =
+        inspectBounded(input, MAX_ENTRIES, MAX_ENTRY_HASH_BYTES, MAX_TOTAL_HASH_BYTES, select, onContent)
+
+    internal fun inspectBounded(rawStream: InputStream, maxFiles: Int, maxEntry: Long, maxTotal: Long,
+        select: (String) -> Boolean = { false },
+        onContent: (String, ByteArray?) -> Unit = { _, _ -> }
+    ): ZipContainerReport {
         require(maxFiles in 1..MAX_ENTRIES && maxEntry in 0..MAX_ENTRY_HASH_BYTES && maxTotal in 0..MAX_TOTAL_HASH_BYTES)
         val warnings = mutableListOf<String>()
         val items = mutableListOf<TempZipItem>()
@@ -118,6 +125,8 @@ object ZipEvidenceInspector {
                 val limit = if (isManifest) MAX_MANIFEST_BYTES.toLong() else minOf(maxEntry, maxTotal - total)
                 if (entry.size > limit) { stop("تجاوز الحجم المعلن الحد الآمن: $display"); break }
                 val digest = MessageDigest.getInstance("SHA-256")
+                val selected = !isManifest && select(display)
+                var preview = if (selected) ByteArrayOutputStream() else null
                 val manifest = if (isManifest) ByteArrayOutputStream() else null
                 val buffer = ByteArray(BUFFER_SIZE)
                 var count = 0L
@@ -129,12 +138,14 @@ object ZipEvidenceInspector {
                     if (n <= 0 || n.toLong() > limit - count) { exceeded = true; break }
                     digest.update(buffer, 0, n)
                     manifest?.write(buffer, 0, n)
+                    if (count + n <= MAX_EXTRACT_BYTES) preview?.write(buffer, 0, n) else preview = null
                     count += n
                 }
                 if (exceeded) { stop("توقف فك الضغط عند الحد الآمن: $display"); break }
                 if (isManifest) {
                     manifestText = manifest!!.toString(Charsets.UTF_8.name())
                 } else {
+                    if (selected) onContent(display, preview?.toByteArray())
                     total += count
                     items.add(TempZipItem(name, display, count, entry.time.takeIf { it > 0 }?.let(::formatUtc),
                         digest.digest().joinToString("") { "%02x".format(it) }))
