@@ -76,7 +76,8 @@ import com.example.ui.theme.CyberCyan
 import com.example.ui.theme.CyberEmerald
 import kotlinx.coroutines.launch
 
-fun LazyListScope.acquisitionSectionItems(
+internal fun LazyListScope.acquisitionSectionItems(
+    logicalV2: LogicalV2Controller,
     isAcquiring: Boolean,
     lastResult: LogicalArchiveResult?,
     onCreateLogicalArchive: (List<Uri>, Uri?, Uri, String) -> Unit,
@@ -84,6 +85,8 @@ fun LazyListScope.acquisitionSectionItems(
     onAnalyzeArchiveUri: (Uri) -> Unit = {},
     onRegisterArchiveAsEvidence: (Uri) -> Unit
 ) {
+    item { AcquisitionCenterHeading("مركز الاستحواذ الجنائي", "اختر المسار المناسب للأدلة المصرح بها. التحقق من المخرجات لا يعني اكتمال المصدر.") }
+    item { AcquisitionCenterHeading("١ — الاستحواذ المنطقي", "لقطة تشخيصية، ZIP تقليدي، أو V2 للملفات المختارة.") }
     item {
         DiagnosticSnapshotCard(
             isAcquiring = isAcquiring,
@@ -100,7 +103,37 @@ fun LazyListScope.acquisitionSectionItems(
         )
     }
     item {
+        LogicalAcquisitionV2Card(logicalV2)
+    }
+    item { AcquisitionCenterHeading("٢ — وسائط USB", "اكتشاف وإذن وتصوير مختبري؛ لا تستخدم أدلة فعلية قبل التحقق الميداني.") }
+    item {
+        UsbOtgInventoryCard()
+    }
+    item {
+        UsbImagingLabCard()
+    }
+    item { AcquisitionCenterHeading("٣ — مكتبة الجلسات", "إعادة التحقق والتصدير من النتائج المحفوظة.") }
+    item {
+        if (logicalV2.busy) Text("استحواذ V2 جارٍ؛ لا تعتمد الجلسة قبل اكتمالها.")
+        logicalV2.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        LogicalSessionLibraryCard()
+    }
+    item {
+        UsbImageLibraryCard()
+    }
+    item { AcquisitionCenterHeading("٤ — الأدلة وسلسلة الحيازة", "اربط الجلسات المتحققة بالقضايا مع توثيق حالتها.") }
+    item { AcquisitionCustodyCard() }
+    item { AcquisitionCenterHeading("٥ — أدوات المختبر الخارجية", "مسار منفصل عن محركات الاستحواذ الأصلية.") }
+    item {
         TermuxAcquisitionCard()
+    }
+}
+
+@Composable
+private fun AcquisitionCenterHeading(title: String, detail: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleLarge, color = CyberCyan)
+        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -355,10 +388,12 @@ private fun NativeSafAcquisitionCard(
                 ) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "تم إنشاء ${res.fileName} (${res.entryCount} ملف • ${res.archiveSizeBytes} B)",
+                            text = if (res.warnings.isEmpty()) "تم إنشاء ${res.fileName} (${res.entryCount} ملف • ${res.archiveSizeBytes} B)"
+                            else "استحواذ جزئي: ${res.fileName} (${res.entryCount} ملف) — راجع التحذيرات",
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = CyberEmerald
                         )
+                        Text("تم التحقق من سلامة الحاوية؛ لا يعني ذلك اكتمال المصدر.", style = MaterialTheme.typography.labelSmall)
                         MonoValueText(text = "SHA-256: ${res.outerSha256}", maxLines = 3, color = CyberEmerald)
                         res.warnings.forEach { w ->
                             Text(w, style = MaterialTheme.typography.labelSmall, color = CyberAmber)

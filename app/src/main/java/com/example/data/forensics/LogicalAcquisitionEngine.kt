@@ -5,7 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import java.io.BufferedOutputStream
-import java.security.DigestInputStream
+import java.io.File
+import java.security.DigestOutputStream
 import java.security.MessageDigest
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -248,14 +249,17 @@ object LogicalAcquisitionEngine {
         destZipUri: Uri,
         archiveFileName: String,
         caseCode: String = "",
-        examiner: String = ""
+        examiner: String = "",
+        checkActive: () -> Unit = {}
     ): Result<LogicalArchiveResult> = runCatching {
+        checkActive()
         val resolver = context.contentResolver
         val collectedTargets = mutableListOf<Pair<String, Uri>>()
         val warnings = mutableListOf<String>()
 
         // 1. Add directly picked files
         for (uri in sourceFileUris) {
+            checkActive()
             if (collectedTargets.size >= MAX_FILES) {
                 warnings.add("توقف الجمع عند الحد الأقصى ($MAX_FILES ملف).")
                 break
@@ -265,6 +269,9 @@ object LogicalAcquisitionEngine {
         }
 
         // 2. Recursively collect files from a picked SAF folder tree
+        if (sourceTreeUri != null && collectedTargets.size >= MAX_FILES) {
+            warnings.add("لم يتم جمع المجلد المحدد بسبب بلوغ الحد الأقصى للملفات.")
+        }
         if (sourceTreeUri != null && collectedTargets.size < MAX_FILES) {
             val rootDocId = DocumentsContract.getTreeDocumentId(sourceTreeUri)
             walkTree(
@@ -275,74 +282,100 @@ object LogicalAcquisitionEngine {
                 depth = 0,
                 maxDepth = 5,
                 out = collectedTargets,
-                warnings = warnings
+                warnings = warnings,
+                checkActive = checkActive
             )
         }
 
         require(collectedTargets.isNotEmpty()) { "لم يتم اختيار أي ملفات أو مجلدات تحتوي على بيانات." }
 
-        val usedNames = mutableSetOf<String>()
+        // Refuse direct URI and same-provider document aliases before opening the output.
+        require(collectedTargets.none { (_, uri) -> sameDocument(uri, destZipUri) }) {
+            "لا يمكن استخدام ملف المصدر نفسه كوجهة للحاوية."
+        }
+        // ExternalStorageProvider document IDs are hierarchical. Other providers
+        // may use opaque IDs, so no universal physical identity guarantee is made.
+        if (sourceTreeUri?.authority == "com.android.externalstorage.documents" &&
+            destZipUri.authority == sourceTreeUri.authority) {
+            val rootId = DocumentsContract.getTreeDocumentId(sourceTreeUri)
+            val destId = DocumentsContract.getDocumentId(destZipUri)
+            val rootPrefix = if (rootId.endsWith(":") || rootId.endsWith("/")) rootId else "$rootId/"
+            require(!destId.equals(rootId, ignoreCase = true) && !destId.startsWith(rootPrefix, ignoreCase = true)) {
+                "اختر وجهة خارج المجلد المصدر."
+            }
+        }
+        val usedNames = mutableSetOf("manifest.json")
         val manifestFiles = mutableListOf<AcquiredFileMeta>()
         var totalUncompressed = 0L
         val buffer = ByteArray(BUFFER_SIZE)
 
-        resolver.openOutputStream(destZipUri)?.use { rawOut ->
-            ZipOutputStream(BufferedOutputStream(rawOut)).use { zos ->
+        val archiveWriteDigest = MessageDigest.getInstance("SHA-256")
+        var canonicalManifest: String? = null
+        resolver.openOutputStream(destZipUri, "wt")?.use { rawOut ->
+            ZipOutputStream(BufferedOutputStream(DigestOutputStream(rawOut, archiveWriteDigest))).use { zos ->
                 for ((rawPath, uri) in collectedTargets) {
+                    checkActive()
                     val fileSize = queryFileSize(context, uri)
-                    if (fileSize > MAX_SINGLE_FILE_BYTES) {
-                        warnings.add("تم تخطي ($rawPath): حجمه يتجاوز 64 MiB.")
+                    val remaining = MAX_TOTAL_BYTES - totalUncompressed
+                    val limit = minOf(MAX_SINGLE_FILE_BYTES, remaining)
+                    if (fileSize > limit) {
+                        warnings.add("تم تخطي ($rawPath): الحجم المبلغ عنه يتجاوز الحد المتبقي للاستحواذ.")
                         continue
                     }
-                    if (totalUncompressed + fileSize > MAX_TOTAL_BYTES) {
-                        warnings.add("تم الوصول إلى الحد الإجمالي (256 MiB) لحماية مساحة الهاتف.")
-                        break
-                    }
-                    val uniquePath = makeUniqueZipPath(rawPath, usedNames)
                     val lastModMs = queryLastModified(context, uri)
-                    val md = MessageDigest.getInstance("SHA-256")
-                    var written = 0L
-
-                    val opened = runCatching {
-                        resolver.openInputStream(uri)?.use { stream ->
-                            DigestInputStream(stream, md).use { dis ->
-                                zos.putNextEntry(ZipEntry(uniquePath).apply {
-                                    if (lastModMs > 0L) time = lastModMs
-                                })
-                                while (true) {
-                                    val n = dis.read(buffer)
-                                    if (n <= 0) break
-                                    if (totalUncompressed + written + n > MAX_TOTAL_BYTES) {
-                                        warnings.add("تم اقتطاع الأرشيف عند حد 256 MiB.")
-                                        break
-                                    }
-                                    zos.write(buffer, 0, n)
-                                    written += n
+                    // Stage only one bounded file at a time. A failed source read cannot
+                    // create a partial or unlisted ZIP entry. Cache is not an evidence destination.
+                    val staged = File.createTempFile("netshield-acq-", ".part", context.cacheDir)
+                    try {
+                        val copied = try {
+                            val input = resolver.openInputStream(uri) ?: error("تعذّر فتح الملف.")
+                            input.use { stream ->
+                                staged.outputStream().use { out ->
+                                    AcquisitionStreamIntegrity.copyBounded(stream, out, limit, fileSize.takeIf { it >= 0L }, checkActive)
                                 }
-                                zos.closeEntry()
                             }
-                        } ?: error("تعذّر فتح الملف.")
-                    }
-
-                    if (opened.isSuccess) {
-                        totalUncompressed += written
+                        } catch (e: java.io.IOException) {
+                            warnings.add("تم تخطي ($rawPath): ${e.message ?: "تعذّرت القراءة الكاملة"}")
+                            continue
+                        } catch (e: SecurityException) {
+                            warnings.add("تم تخطي ($rawPath): تعذّر الوصول إلى المصدر.")
+                            continue
+                        } catch (e: java.util.concurrent.CancellationException) {
+                            throw e
+                        } catch (e: IllegalStateException) {
+                            warnings.add("تم تخطي ($rawPath): تعذّر فتح المصدر.")
+                            continue
+                        }
+                        val uniquePath = makeUniqueZipPath(rawPath, usedNames)
+                        zos.putNextEntry(ZipEntry(uniquePath).apply {
+                            if (lastModMs > 0L) time = lastModMs
+                        })
+                        // A ZIP write/close failure must abort the entire acquisition.
+                        val archived = staged.inputStream().use { input ->
+                            AcquisitionStreamIntegrity.copyBounded(input, zos, copied.sizeBytes, copied.sizeBytes, checkActive)
+                        }
+                        check(archived == copied) { "تغيرت بيانات الملف المؤقت أثناء الحفظ." }
+                        zos.closeEntry()
+                        totalUncompressed += archived.sizeBytes
                         manifestFiles.add(
                             AcquiredFileMeta(
                                 archivePath = uniquePath,
-                                sizeBytes = written,
+                                sizeBytes = archived.sizeBytes,
                                 lastModifiedUtc = if (lastModMs > 0L) formatUtc(lastModMs) else "unknown",
-                                sha256 = md.digest().joinToString("") { "%02x".format(it) }
+                                sha256 = archived.sha256
                             )
                         )
-                    } else {
-                        warnings.add("تعذّرت قراءة: $rawPath")
+                    } finally {
+                        if (!staged.delete()) warnings.add("تعذّر حذف ملف مرحلي من ذاكرة التطبيق المؤقتة.")
                     }
                 }
 
                 require(manifestFiles.isNotEmpty()) { "تعذّر تضمين أي ملف داخل حاوية الأدلة." }
 
                 val manifestJson = buildManifestJson(caseCode, examiner, manifestFiles, warnings)
+                canonicalManifest = manifestJson
                 val manifestBytes = manifestJson.toByteArray(Charsets.UTF_8)
+                require(manifestBytes.size <= 2 * 1024 * 1024) { "تجاوز بيان الاستحواذ الحد الآمن." }
                 zos.putNextEntry(ZipEntry("manifest.json"))
                 zos.write(manifestBytes)
                 zos.closeEntry()
@@ -357,15 +390,27 @@ object LogicalAcquisitionEngine {
         var archiveSize = 0L
         resolver.openInputStream(destZipUri)?.use { stream ->
             while (true) {
+                checkActive()
                 val n = stream.read(buffer)
-                if (n <= 0) break
+                if (n == -1) break
+                check(n > 0) { "تعذّرت إعادة القراءة قبل نهاية الحاوية." }
                 outerMd.update(buffer, 0, n)
                 archiveSize += n
             }
         } ?: error("تعذّر إعادة قراءة الحاوية لحساب بصمتها.")
 
         val outerSha = outerMd.digest().joinToString("") { "%02x".format(it) }
-        val manifestJson = buildManifestJson(caseCode, examiner, manifestFiles, warnings)
+        val expectedArchiveSha = archiveWriteDigest.digest().joinToString("") { "%02x".format(it) }
+        check(outerSha == expectedArchiveSha) { "فشل التحقق: بصمة الحاوية المحفوظة لا تطابق البايتات المكتوبة." }
+        val manifestJson = checkNotNull(canonicalManifest)
+        resolver.openInputStream(destZipUri)?.use { input ->
+            AcquisitionStreamIntegrity.verifyArchive(
+                input,
+                manifestFiles.associate { it.archivePath to AcquisitionCopyResult(it.sizeBytes, it.sha256) },
+                manifestJson.toByteArray(Charsets.UTF_8),
+                checkActive
+            )
+        } ?: error("تعذّر فتح الحاوية للتحقق من الملفات.")
         val sidecar = "$outerSha  $archiveFileName\n"
 
         LogicalArchiveResult(
@@ -377,9 +422,9 @@ object LogicalAcquisitionEngine {
             outerSha256 = outerSha,
             manifestJson = manifestJson,
             sha256SidecarText = sidecar,
-            warnings = warnings
+            warnings = warnings.toList()
         )
-    }
+    }.onFailure { if (it is java.util.concurrent.CancellationException) throw it }
 
     private fun walkTree(
         context: Context,
@@ -389,9 +434,18 @@ object LogicalAcquisitionEngine {
         depth: Int,
         maxDepth: Int,
         out: MutableList<Pair<String, Uri>>,
-        warnings: MutableList<String>
+        warnings: MutableList<String>,
+        checkActive: () -> Unit
     ) {
-        if (depth > maxDepth || out.size >= MAX_FILES) return
+        checkActive()
+        if (depth > maxDepth) {
+            warnings.add("تم تخطي مجلد عند تجاوز حد العمق: $prefix")
+            return
+        }
+        if (out.size >= MAX_FILES) {
+            warnings.add("توقف الجمع عند الحد الأقصى ($MAX_FILES ملف).")
+            return
+        }
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
@@ -400,20 +454,30 @@ object LogicalAcquisitionEngine {
         )
         runCatching {
             context.contentResolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
-                while (cursor.moveToNext() && out.size < MAX_FILES) {
-                    val docId = cursor.getString(0) ?: continue
+                while (cursor.moveToNext()) {
+                    checkActive()
+                    if (out.size >= MAX_FILES) {
+                        warnings.add("توقف الجمع عند الحد الأقصى ($MAX_FILES ملف).")
+                        break
+                    }
+                    val docId = cursor.getString(0) ?: run {
+                        warnings.add("تخطٍّ: معرّف مستند غير متاح في ($prefix).")
+                        ""
+                    }
+                    if (docId.isEmpty()) continue
                     val name = sanitizeZipEntryName(cursor.getString(1) ?: "item")
                     val mime = cursor.getString(2) ?: ""
                     val path = if (prefix.isEmpty()) name else "$prefix/$name"
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        walkTree(context, treeUri, docId, path, depth + 1, maxDepth, out, warnings)
+                        walkTree(context, treeUri, docId, path, depth + 1, maxDepth, out, warnings, checkActive)
                     } else {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         out.add(path to docUri)
                     }
                 }
-            }
+            } ?: error("تعذّر فتح قائمة المجلد.")
         }.onFailure {
+            if (it is java.util.concurrent.CancellationException) throw it
             warnings.add("تعذّر استعراض أحد المجلدات الفرعية ($prefix).")
         }
     }
@@ -426,9 +490,9 @@ object LogicalAcquisitionEngine {
 
     private fun queryFileSize(context: Context, uri: Uri): Long = runCatching {
         context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_SIZE), null, null, null)?.use {
-            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L
-        } ?: 0L
-    }.getOrDefault(0L)
+            if (it.moveToFirst() && !it.isNull(0)) it.getLong(0) else -1L
+        } ?: -1L
+    }.getOrDefault(-1L)
 
     private fun queryLastModified(context: Context, uri: Uri): Long = runCatching {
         context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)?.use {
@@ -436,20 +500,47 @@ object LogicalAcquisitionEngine {
         } ?: 0L
     }.getOrDefault(0L)
 
+    private fun sameDocument(a: Uri, b: Uri): Boolean {
+        if (a == b) return true
+        if (a.authority != b.authority) return false
+        val aId = runCatching { DocumentsContract.getDocumentId(a) }.getOrNull()
+        val bId = runCatching { DocumentsContract.getDocumentId(b) }.getOrNull()
+        return aId != null && aId == bId
+    }
+
     private fun sanitizeZipEntryName(raw: String): String =
-        raw.replace("\\", "/")
-            .split("/")
-            .filter { it.isNotBlank() && it != "." && it != ".." }
-            .joinToString("/")
-            .ifEmpty { "entry" }
+        raw.map { if (it == '/' || it == '\\' || it == ':' || it.isISOControl()) '_' else it }
+            .joinToString("")
+            .trim()
+            .takeUnless { it.isBlank() || it == "." || it == ".." }
+            ?: "entry"
 
     private fun makeUniqueZipPath(path: String, used: MutableSet<String>): String {
-        if (used.add(path)) return path
-        val base = path.substringBeforeLast('.', path)
-        val ext = path.substringAfterLast('.', "").let { if (it.isNotEmpty() && path.contains('.')) ".$it" else "" }
+        fun clashes(candidate: String): Boolean = used.any {
+            it.equals(candidate, ignoreCase = true) ||
+                it.startsWith("$candidate/", ignoreCase = true) ||
+                candidate.startsWith("$it/", ignoreCase = true)
+        }
+        // Flatten only when a parent directory would collide with a reserved/file entry.
+        val safePath = if (used.any { path.startsWith("$it/", ignoreCase = true) }) path.replace('/', '_') else path
+        if (!clashes(safePath)) {
+            used.add(safePath)
+            return safePath
+        }
+        val parent = safePath.substringBeforeLast('/', "")
+        val name = safePath.substringAfterLast('/')
+        val base = name.substringBeforeLast('.', name)
+        val ext = name.substringAfterLast('.', "").let { if (it.isNotEmpty() && name.contains('.')) ".$it" else "" }
         var i = 2
-        while (!used.add("${base}_$i$ext")) i++
-        return "${base}_$i$ext"
+        while (true) {
+            val leaf = "${base}_$i$ext"
+            val candidate = if (parent.isEmpty()) leaf else "$parent/$leaf"
+            if (!clashes(candidate)) {
+                used.add(candidate)
+                return candidate
+            }
+            i++
+        }
     }
 
     private fun buildManifestJson(
@@ -464,6 +555,7 @@ object LogicalAcquisitionEngine {
         appendLine("""  "caseCode": "${escJson(caseCode)}",""")
         appendLine("""  "examiner": "${escJson(examiner)}",""")
         appendLine("""  "fileCount": ${files.size},""")
+        appendLine("""  "acquisitionComplete": ${warnings.isEmpty()},""")
         appendLine("""  "files": [""")
         files.forEachIndexed { idx, f ->
             val comma = if (idx < files.lastIndex) "," else ""
@@ -475,11 +567,18 @@ object LogicalAcquisitionEngine {
         append("}")
     }
 
-    private fun escJson(s: String): String = s
-        .replace("\\", "\\\\")
-        .replace("\"", "\\\"")
-        .replace("\n", "\\n")
-        .replace("\r", "\\r")
+    private fun escJson(s: String): String = buildString {
+        s.forEach { ch ->
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                else -> if (ch.code < 0x20) append("\\u%04x".format(Locale.US, ch.code)) else append(ch)
+            }
+        }
+    }
 
     private fun utcNow(): String = formatUtc(System.currentTimeMillis())
 

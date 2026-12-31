@@ -32,7 +32,11 @@ data class NtfsRecoverableEntry(
     val recordSize: Int,
     val bytesPerSector: Int,
     val clusterSize: Long,
-    val dataRuns: List<NtfsDataRun>
+    val dataRuns: List<NtfsDataRun>,
+    val parentReference: Long? = null,
+    val sequence: Int = 0,
+    val accessedUtc: String? = null,
+    val changedUtc: String? = null
 )
 
 data class NtfsRecoveryVolumeReport(
@@ -234,6 +238,9 @@ object NtfsForensicExtractor {
         var off = bb.getShort(20).toInt() and 0xFFFF
         var siCreated: Long? = null
         var siModified: Long? = null
+        var changed: Long? = null
+        var accessed: Long? = null
+        var parentReference: Long? = null
         var fnCreated: Long? = null
         var fnModified: Long? = null
         var bestName: String? = null
@@ -262,6 +269,8 @@ object NtfsForensicExtractor {
                         0x10 -> if (contentSize >= 32) {
                             siCreated = cb.getLong(0)
                             siModified = cb.getLong(8)
+                            changed = cb.getLong(16)
+                            accessed = cb.getLong(24)
                         }
                         0x30 -> if (contentSize >= 66) {
                             val nameChars = record[abs + 64].toInt() and 0xFF
@@ -274,6 +283,7 @@ object NtfsForensicExtractor {
                                 if (rank > bestNs) {
                                     bestNs = rank
                                     bestName = decoded
+                                    parentReference = cb.getLong(0)
                                     fnCreated = cb.getLong(8)
                                     fnModified = cb.getLong(16)
                                 }
@@ -316,7 +326,11 @@ object NtfsForensicExtractor {
             recordSize = recordSize,
             bytesPerSector = bps,
             clusterSize = clusterSize,
-            dataRuns = runs
+            dataRuns = runs,
+            parentReference = parentReference,
+            sequence = bb.getShort(16).toInt() and 65535,
+            accessedUtc = accessed?.let(::filetimeToUtc),
+            changedUtc = changed?.let(::filetimeToUtc)
         )
     }
 

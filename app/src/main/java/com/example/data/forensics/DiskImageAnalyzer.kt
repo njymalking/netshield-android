@@ -345,7 +345,7 @@ object DiskImageAnalyzer {
         val headerCrcValid = calcHeaderCrc == storedHeaderCrc
         if (!headerCrcValid) warnings.add("GPT Header CRC32 غير مطابق.")
 
-        val arrayOffset = entriesLba * sectorSize
+        val arrayOffset = if (entriesLba in 0..(Long.MAX_VALUE / sectorSize)) entriesLba * sectorSize else -1L
         val arrayBytesLen = numEntries * entrySize
         val entriesBytes = if (arrayOffset >= 0 && arrayOffset < totalSize && arrayBytesLen > 0) {
             reader.readAt(arrayOffset, arrayBytesLen)
@@ -364,7 +364,10 @@ object DiskImageAnalyzer {
             val typeGuid = formatGuid(entriesBytes, base)
             val startLba = eb.getLong(base + 32)
             val endLba = eb.getLong(base + 40)
-            if (endLba < startLba) continue
+            if (startLba < 0 || endLba < startLba || endLba >= Long.MAX_VALUE / sectorSize) {
+                warnings.add("GPT #${i + 1}: نطاق LBA غير صالح")
+                continue
+            }
             val count = (endLba - startLba) + 1L
             val byteOff = startLba * sectorSize
             val byteLen = count * sectorSize
@@ -412,6 +415,8 @@ object DiskImageAnalyzer {
         volumeOffset: Long,
         volumeLength: Long
     ): FilesystemBootReport? {
+        if (volumeOffset < 0 || volumeOffset >= reader.totalSize || volumeLength < 512L) return null
+        LinuxSuperblockInspector.inspect(reader, partitionIndex, volumeOffset, volumeLength)?.let { return it }
         val boot = reader.readAt(volumeOffset, 512)
         if (boot.size < 512) return null
         val oem = String(boot, 3, 8, Charsets.US_ASCII)

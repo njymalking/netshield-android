@@ -1,0 +1,2 @@
+# Direct image analysis
+The Android image screen opens a read-only seekable document descriptor and uses the same channel for hashing and GPT/ext/F2FS inspection. It compares full SHA-256 and length before and after inspection. No temporary image copy is created. Non-seekable or unknown-size providers are rejected; matching hashes do not prove source immutability during inspection. Existing File APIs remain available. Device validation is required.

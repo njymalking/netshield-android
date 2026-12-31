@@ -38,6 +38,9 @@ interface EvidenceDao {
     @Query("SELECT * FROM forensic_evidence WHERE UPPER(evidenceCode) = UPPER(:code) LIMIT 1")
     suspend fun getByCode(code: String): EvidenceEntity?
 
+    @Query("SELECT * FROM forensic_evidence WHERE sourceUri = :source LIMIT 1")
+    suspend fun getBySource(source: String): EvidenceEntity?
+
     @Query("SELECT COUNT(*) FROM forensic_evidence WHERE caseId = :caseId")
     suspend fun countByCase(caseId: Long): Int
 

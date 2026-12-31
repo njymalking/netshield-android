@@ -40,6 +40,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -74,6 +81,7 @@ import java.util.Locale
 
 private enum class LabSection(val labelAr: String) {
     ACQUIRE("الاستحواذ"),
+    EXPLORER("مستكشف الأدلة"),
     ZIP("حاوية ZIP"),
     PARTITIONS("الأقسام والأنظمة"),
     DEEP("الملفات والمحذوفات"),
@@ -101,6 +109,17 @@ fun ForensicLabScreen(
     onRegisterArchiveAsEvidence: (Uri) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current.applicationContext
+    val owner = LocalLifecycleOwner.current
+    val acquisitionScope = rememberCoroutineScope()
+    val logicalV2 = remember(context, acquisitionScope) { LogicalV2Controller(context, acquisitionScope) }
+    DisposableEffect(owner, logicalV2) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) logicalV2.cancel()
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { logicalV2.cancel(); owner.lifecycle.removeObserver(observer) }
+    }
     var sectorSize by rememberSaveable { mutableIntStateOf(512) }
     var activeSection by rememberSaveable { mutableStateOf(LabSection.PARTITIONS) }
     var fat32Filter by rememberSaveable { mutableStateOf(Fat32EntryFilter.ALL) }
@@ -211,7 +230,7 @@ fun ForensicLabScreen(
             ) {
                 LabSection.entries.forEach { sec ->
                     val label = when (sec) {
-                        LabSection.ACQUIRE -> sec.labelAr
+                        LabSection.ACQUIRE, LabSection.EXPLORER -> sec.labelAr
                         LabSection.ZIP -> uiState.zipReport?.let {
                             "${sec.labelAr} (${it.entries.size})"
                         } ?: sec.labelAr
@@ -255,6 +274,7 @@ fun ForensicLabScreen(
 
         if (activeSection == LabSection.ACQUIRE) {
             acquisitionSectionItems(
+                logicalV2 = logicalV2,
                 isAcquiring = uiState.isAcquiring,
                 lastResult = uiState.lastAcquisition,
                 onCreateLogicalArchive = onCreateLogicalArchive,
@@ -262,6 +282,14 @@ fun ForensicLabScreen(
                 onAnalyzeArchiveUri = { uri -> onAnalyzeUri(uri, sectorSize) },
                 onRegisterArchiveAsEvidence = onRegisterArchiveAsEvidence
             )
+        } else if (activeSection == LabSection.EXPLORER) {
+            item {
+                if (report == null || currentUri == null || uiState.isAnalyzingImage) {
+                    Text("اختر صورة وانتظر انتهاء التحليل.")
+                } else androidx.compose.runtime.key(currentUri,report,uiState.zipReport) {
+                    ExplorerPanel(currentUri,report,uiState.zipReport)
+                }
+            }
         } else if (activeSection == LabSection.ZIP) {
             zipContainerSectionItems(
                 report = uiState.zipReport,
@@ -559,7 +587,7 @@ fun ForensicLabScreen(
                     }
                 }
 
-                LabSection.ACQUIRE, LabSection.ZIP, LabSection.DEEP, LabSection.CORRELATION -> Unit
+                LabSection.EXPLORER, LabSection.ACQUIRE, LabSection.ZIP, LabSection.DEEP, LabSection.CORRELATION -> Unit
             }
         }
 

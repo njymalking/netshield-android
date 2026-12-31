@@ -1,0 +1,2 @@
+# Bounded recursive ext inventory
+Optional recursive mode lists supported directory entries and hashes dense regular files without extraction. Limits: 512 entries, depth four, 128 blocks per inode, 16 MiB total attempted file hashing per partition. Group descriptor lookup supports classic contiguous descriptor tables only. Inode allocation and metadata checksums are not validated; results are preliminary and not proof of live or deleted status. Unsupported records retain warnings. Existing root-only API remains the default. No ADB or raw acquisition changes.

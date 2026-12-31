@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
-import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.security.MessageDigest
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -99,17 +108,105 @@ fun CustodyScreen(
     var showAddDialog by remember { mutableStateOf(false) }
     var selectedEvent by remember { mutableStateOf<CustodyEventEntity?>(null) }
 
-    LaunchedEffect(uiState.exportedJson) {
-        val json = uiState.exportedJson ?: return@LaunchedEffect
-        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "application/json"
-            putExtra(Intent.EXTRA_SUBJECT, "NetShield Chain of Custody Ledger")
-            putExtra(Intent.EXTRA_TEXT, json)
+    val exportScope = rememberCoroutineScope()
+    var pickerPending by rememberSaveable { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+    var exportMessage by remember { mutableStateOf<String?>(null) }
+    var exportError by remember { mutableStateOf<String?>(null) }
+    var exportFormat by rememberSaveable { mutableStateOf("json") }
+    val handleSave: (android.net.Uri?) -> Unit = { uri ->
+        pickerPending = false
+        val payload = uiState.exportedJson
+        if (uri == null || payload == null) {
+            exportError = if (uri == null) "أُلغي حفظ سجل الحيازة." else "بيانات التصدير غير متاحة؛ أعد المحاولة."
+            onClearExportedJson()
+        } else {
+            saving = true
+            exportScope.launch {
+                try {
+                    withContext(Dispatchers.IO) {
+                        val root = org.json.JSONObject(payload)
+                        val all = root.getJSONArray("events")
+                        val selectedCode = evidenceList.firstOrNull { it.id == uiState.selectedEvidenceFilterId }?.evidenceCode
+                        if (selectedCode != null) {
+                            val subset = org.json.JSONArray()
+                            for (i in 0 until all.length()) {
+                                val event = all.getJSONObject(i)
+                                if (event.optString("evidenceCode") == selectedCode) subset.put(event)
+                            }
+                            root.put("events", subset)
+                            root.put("exportedEventsCount", subset.length())
+                        }
+                        uiState.headSignature?.let { sig ->
+                            if (sig.verifiedLocally && sig.publicKeyBase64.isNotBlank()) {
+                                root.put("headSignature", org.json.JSONObject()
+                                    .put("algorithm", sig.algorithm)
+                                    .put("signedPayload", sig.signedPayload)
+                                    .put("signatureBase64", sig.signatureBase64)
+                                    .put("publicKeyBase64", sig.publicKeyBase64)
+                                    .put("publicKeyFingerprintSha256", sig.publicKeyFingerprintSha256)
+                                    .put("scope", "Previously signed global head; may not match exported subset or current head"))
+                            }
+                        }
+                        val bytes = com.example.data.forensics.CustodyDocumentExporter.render(root.toString(2), exportFormat)
+                        val resolver = context.contentResolver
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        val expected = digest.digest(bytes)
+                        (resolver.openOutputStream(uri, "wt") ?: throw IOException("تعذر فتح ملف الوجهة")).use {
+                            it.write(bytes)
+                            it.flush()
+                        }
+                        var count = 0L
+                        (resolver.openInputStream(uri) ?: throw IOException("تعذر إعادة قراءة الملف")).use { input ->
+                            val buffer = ByteArray(8192)
+                            while (true) {
+                                val n = input.read(buffer)
+                                if (n < 0) break
+                                if (n == 0) throw IOException("قراءة غير صالحة")
+                                count += n
+                                if (count > bytes.size) throw IOException("حجم الملف غير مطابق")
+                                digest.update(buffer, 0, n)
+                            }
+                        }
+                        if (count != bytes.size.toLong() || !MessageDigest.isEqual(expected, digest.digest())) {
+                            throw IOException("بصمة الملف المحفوظ غير مطابقة")
+                        }
+                    }
+                    exportMessage = "تم حفظ تقرير الحيازة والتحقق من سلامة الملف."
+                    exportError = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    exportError = "تعذر حفظ سجل الحيازة أو التحقق منه: ${e.message ?: e.javaClass.simpleName}. قد يبقى ملف جزئي."
+                } finally {
+                    saving = false
+                    onClearExportedJson()
+                }
+            }
         }
-        runCatching {
-            context.startActivity(Intent.createChooser(sendIntent, "مشاركة سجل سلسلة الحيازة (JSON)"))
+    }
+    val saveJson = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json"), handleSave)
+    val savePdf = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf"), handleSave)
+    val saveDocx = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document"), handleSave)
+    val saveZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip"), handleSave)
+    LaunchedEffect(uiState.exportedJson, pickerPending, saving) {
+        if (uiState.exportedJson != null && !pickerPending && !saving) {
+            exportMessage = null
+            exportError = null
+            pickerPending = true
+            try {
+                when (exportFormat) {
+                    "pdf" -> savePdf.launch("NetShield-custody.pdf")
+                    "docx" -> saveDocx.launch("NetShield-custody.docx")
+                    "zip" -> saveZip.launch("NetShield-custody.zip")
+                    else -> saveJson.launch("NetShield-custody.json")
+                }
+            } catch (e: Exception) {
+                pickerPending = false
+                exportError = "تعذر فتح واجهة حفظ الملف: ${e.message ?: e.javaClass.simpleName}"
+                onClearExportedJson()
+            }
         }
-        onClearExportedJson()
     }
 
     val filteredEvents = remember(events, uiState.selectedCaseFilterId, uiState.selectedEvidenceFilterId) {
@@ -143,9 +240,9 @@ fun CustodyScreen(
 
             item {
                 FeedbackBanner(
-                    message = uiState.message,
-                    error = uiState.error,
-                    onDismiss = onClearFeedback
+                    message = exportMessage ?: uiState.message,
+                    error = exportError ?: uiState.error,
+                    onDismiss = { exportMessage = null; exportError = null; onClearFeedback() }
                 )
             }
 
@@ -251,8 +348,8 @@ fun CustodyScreen(
                                     Text("توقيع Keystore", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
-                                    onClick = { onExportJson(uiState.selectedCaseFilterId) },
-                                    enabled = events.isNotEmpty(),
+                                    onClick = { exportFormat = "json"; onExportJson(uiState.selectedCaseFilterId) },
+                                    enabled = events.isNotEmpty() && !pickerPending && !saving && uiState.exportedJson == null,
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -262,6 +359,13 @@ fun CustodyScreen(
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text("تصدير JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
+                            }
+                            listOf("pdf" to "تقرير الحيازة PDF", "docx" to "تقرير الحيازة Word", "zip" to "حزمة التقارير ZIP").forEach { (format, label) ->
+                                OutlinedButton(
+                                    onClick = { exportFormat = format; onExportJson(uiState.selectedCaseFilterId) },
+                                    enabled = events.isNotEmpty() && !pickerPending && !saving && uiState.exportedJson == null,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) { Text(label) }
                             }
                         }
                     }
@@ -497,6 +601,8 @@ private fun AppendCustodyDialog(
     var toHolder by remember { mutableStateOf("") }
     var purpose by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
+    var fromLocation by remember { mutableStateOf("") }
+    var toLocation by remember { mutableStateOf("") }
 
     val caseEvidence = remember(evidenceList, selectedCaseId) {
         evidenceList.filter { it.caseId == selectedCaseId }
@@ -586,6 +692,18 @@ private fun AppendCustodyDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
+                    value = fromLocation,
+                    onValueChange = { fromLocation = it },
+                    label = { Text("مكان التسليم / الموقع السابق") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = toLocation,
+                    onValueChange = { toLocation = it },
+                    label = { Text("مكان الاستلام / الموقع الجديد") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = purpose,
                     onValueChange = { purpose = it },
                     label = { Text("الغرض من الإجراء") },
@@ -603,7 +721,17 @@ private fun AppendCustodyDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(selectedCaseId, selectedEvidenceId, action, actor, fromHolder, toHolder, purpose, notes) },
+                enabled = actor.isNotBlank() && (action != CustodyAction.TRANSFERRED ||
+                    (selectedEvidenceId != null && fromHolder.isNotBlank() && toHolder.isNotBlank() &&
+                        fromLocation.isNotBlank() && toLocation.isNotBlank() && purpose.isNotBlank())),
+                onClick = {
+                    val recordedNotes = buildList {
+                        if (fromLocation.isNotBlank()) add("الموقع السابق: ${fromLocation.trim()}")
+                        if (toLocation.isNotBlank()) add("الموقع الجديد: ${toLocation.trim()}")
+                        if (notes.isNotBlank()) add(notes)
+                    }.joinToString("\n")
+                    onSave(selectedCaseId, selectedEvidenceId, action, actor, fromHolder, toHolder, purpose, recordedNotes)
+                },
                 modifier = Modifier.testTag("save_custody_event_button")
             ) { Text("تسجيل وإلحاق") }
         },

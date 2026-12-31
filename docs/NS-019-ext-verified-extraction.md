@@ -1,0 +1,2 @@
+# Verified extraction core
+Extracts one previously inventoried dense regular file, maximum 512 KiB, to a new caller-selected private file. Requires allocated inode and data hints, expected image SHA-256 and file SHA-256, matching path and inode, reanalysis, full image fingerprint before and after, destination sync and readback. Allocation checksums remain unverified. No UI or custody registration yet; caller must supply a separate private destination. No deleted file extraction. Synthetic integration test checks correct content, source mismatch and overwrite rejection.

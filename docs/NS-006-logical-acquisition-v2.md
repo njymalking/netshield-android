@@ -1,0 +1,9 @@
+# NS-006 — Logical acquisition V2
+
+Adds a separate explicit SAF file/tree selection workflow. The existing ZIP workflow remains unchanged. V2 uses a unique internal session directory and generated payload filenames so source names never become filesystem paths. Each document is streamed with a 64 KiB buffer, hashed, synced, read back, and compared before finalization. The manifest records provider-supplied name, path, MIME, reported size, modification time, category hint, actual size and hash. Source size/time metadata is rechecked where available; this is not a source snapshot or a second source hash.
+
+Limits: 2 GiB per file, 8 GiB per run, 2000 files, depth 20, 10000 directory entries visited; free-space reserve 64 MiB. Unknown source sizes are bounded while streaming. Duplicates are suppressed by provider/document identity where available. Virtual documents from tree traversal are skipped. Failures are counted and recorded up to a bounded omission list; a partial result is distinguished from completeness within selection. Cancellation or process death can leave an internal directory without a finalized manifest. Such a directory is not a verified complete session.
+
+No broad storage permission, root, private application data access, SMS/call/contact harvesting, automatic collection, remote transfer or bypass is added. V2 currently stores results privately; session browsing/export/custody integration is pending. For an immediately shareable artifact use the existing ZIP workflow. Seven pure JVM tests cover stream and metadata-classification behavior; SAF/provider behavior requires real-device tests. App-private writes may alter the phone's own storage; do not describe this as zero-footprint acquisition.
+
+The V2 UI cancels cooperatively on lifecycle STOP/disposal; a provider may block until its current I/O returns. Metadata fields are bounded and missing comparison fields are explicitly marked.
